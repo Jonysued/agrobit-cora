@@ -9,7 +9,7 @@ import { irrigationRecommendationService } from './irrigationRecommendationServi
 import { lotWaterStateService } from './lotWaterStateService';
 import { runUsefulWaterScenario } from './engine/waterBalanceEngine';
 import { capDailyIrrigation } from './engine/recommendationMath';
-import { advanceLotCycle, lotCycleLoss } from './soilResponse';
+import { advanceLotCycle, lotCycleLoss, scaleLossByCanopy } from './soilResponse';
 
 // ============================================================
 // waterForecastService — orquestador del módulo Water & Energy.
@@ -65,8 +65,8 @@ function forecastInputs(weatherDays, lot, profile, etcCorrectionFactor = 1, post
   return (weatherDays || []).map(w => {
     const kc = kcService.kcForLotDate(lot, w.date, profile);
     cycle = advanceLotCycle(cycle, pendingRecharge);
-    const profileLoss = lotCycleLoss(model, { date: w.date, eto: w.eto_mm ?? 0,
-      meanEto, cycle });
+    const profileLoss = scaleLossByCanopy(lotCycleLoss(model, { date: w.date, eto: w.eto_mm ?? 0,
+      meanEto, cycle }), kc, referenceKcs[w.date]);
     const factor = 1;
     pendingRecharge = (w.effective_rainfall_mm ?? w.rainfall_mm ?? 0)
       + (scheduledByDate.get(w.date) ?? 0);
@@ -82,6 +82,13 @@ function forecastInputs(weatherDays, lot, profile, etcCorrectionFactor = 1, post
       post_rise_factor: postRiseFactor,
     };
   });
+}
+
+// Último riego del lote: el más reciente registrado en Monitoreo, u hoy
+// si hay un riego programado pendiente para hoy.
+function lastIrrigationDate(curve, pendingTodayMm = 0) {
+  if (pendingTodayMm > 0) return businessDay(curve.as_of ?? Date.now());
+  return (curve.events?.irrigation || []).filter(e => e.mm > 0).map(e => e.date).sort().at(-1) || null;
 }
 
 const daysBetween = (a, b = new Date()) => {
@@ -206,7 +213,8 @@ function buildRow(lot, curve, weatherDays, pumps, tariffs, designs) {
   // El escenario y la recomendación comparten los 15 días del pronóstico.
   const canRecommend = !kc_missing && forecast_quality.level !== 'blocked';
   const { recommendation: rawRecommendation } = canRecommend
-    ? irrigationRecommendationService.withRecommendation(config, lot, curve.currentUsefulMm, days, scenarioScheduled.slice(0, 15), efficiency, curve.recent_recharge, pendingTodayMm)
+    ? irrigationRecommendationService.withRecommendation(config, lot, curve.currentUsefulMm, days, scenarioScheduled.slice(0, 15), efficiency, curve.recent_recharge, pendingTodayMm,
+      { lastIrrigationDate: lastIrrigationDate(curve, pendingTodayMm) })
     : { recommendation: null };
   // Máximo 24 h de riego por día: el resto se repone en el próximo riego.
   const recommendation = capDailyIrrigation(rawRecommendation, rateMmH, lot.area_ha);

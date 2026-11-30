@@ -125,3 +125,13 @@ export function lotCycleLoss(model, { date, eto, meanEto = null,
   }
   return Number.isFinite(loss) ? Math.round(Math.max(0, loss) * 10) / 10 : null;
 }
+
+// El consumo aprendido de la sonda corresponde a las plantas de su sitio.
+// Un lote más joven (o con menos copa) consume proporcionalmente menos:
+// se escala por el Kc del lote respecto del Kc de los lotes de referencia
+// del mismo modelo. Sin ambos Kc no se ajusta nada.
+export function scaleLossByCanopy(loss, lotKc, referenceKc) {
+  if (!Number.isFinite(loss) || !(lotKc > 0) || !(referenceKc > 0)) return loss;
+  const ratio = Math.min(1.5, Math.max(0.2, lotKc / referenceKc));
+  return Math.round(loss * ratio * 10) / 10;
+}

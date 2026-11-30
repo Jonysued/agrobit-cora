@@ -107,3 +107,21 @@ test('unusable forecast evidence cannot be bypassed by a drydown phase',()=>{
  unusable.calibration_diagnostics.transfer_dynamics.forecast_usable=false;
  assert.equal(lotCycleLoss(unusable,{date:'2026-10-13',eto:4,cycle:{phase:1,rechargeMm:20}}),null);
 });
+
+import { scaleLossByCanopy } from './soilResponse.js';
+
+test('un lote joven consume menos que el sitio adulto de la sonda', () => {
+  assert.equal(scaleLossByCanopy(5, 0.3, 0.6), 2.5); // Kc a la mitad → mitad de consumo
+  assert.equal(scaleLossByCanopy(5, 0.6, 0.6), 5);
+});
+
+test('sin Kc conocido o sin consumo aprendido no se ajusta', () => {
+  assert.equal(scaleLossByCanopy(5, null, 0.6), 5);
+  assert.equal(scaleLossByCanopy(5, 0.6, null), 5);
+  assert.equal(scaleLossByCanopy(null, 0.3, 0.6), null);
+});
+
+test('el ajuste queda acotado para no inventar consumos extremos', () => {
+  assert.equal(scaleLossByCanopy(5, 0.01, 0.6), 1); // mínimo 20 %
+  assert.equal(scaleLossByCanopy(5, 2, 0.6), 7.5); // máximo 150 %
+});

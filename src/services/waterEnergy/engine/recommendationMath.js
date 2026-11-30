@@ -29,3 +29,44 @@ export function capDailyIrrigation(recommendation, rateMmH, areaHa, maxHours = M
     reason: `${recommendation.reason} El perfil necesitaría ${recommendation.recommended_irrigation_mm} mm (${neededHours} h), pero el máximo es ${maxHours} h por día: se recomiendan ${maxMm} mm y el resto se repone en el próximo riego.`,
   };
 }
+
+// Riego por goteo: cada turno riega cada 3 o 4 días. La recomendación
+// repone lo consumido desde el último riego en esa frecuencia, en lugar
+// de esperar a que el perfil caiga al mínimo. Si el perfil llega antes al
+// umbral de recarga (Target mín), se adelanta.
+export const IRRIGATION_INTERVAL_DAYS = 3;
+const addDays = (iso, n) => new Date(Date.parse(`${iso}T12:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+const daysFrom = (from, to) => Math.round((Date.parse(`${to}T12:00:00Z`) - Date.parse(`${from}T12:00:00Z`)) / 86400000);
+
+// scenario: puntos diarios sin riego adicional (el punto de un día no
+// incluye el riego de ese día). days: insumos con riegos programados.
+export function findIrrigationDay(scenario, days, { threshold, target, lastIrrigationDate = null, intervalDays = IRRIGATION_INTERVAL_DAYS } = {}) {
+  if (threshold == null || target == null) return null;
+  let last = lastIrrigationDate;
+  for (let i = 0; i < (scenario || []).length; i++) {
+    const point = scenario[i];
+    const dayIdx = (days || []).findIndex(d => d.date === point.date);
+    const day = (days || [])[dayIdx];
+    const due = last ? addDays(last, intervalDays) : null;
+    const byThreshold = point.available_water_mm <= threshold;
+    const byCadence = due == null || point.date >= due;
+    if (byThreshold || byCadence) {
+      const projectedNext = scenario[i + 1];
+      const needed = netIrrigationNeeded(target, point.available_water_mm, day,
+        projectedNext ? { etc_mm: projectedNext.profile_loss_mm ?? projectedNext.etc_mm } : (days || [])[dayIdx + 1]);
+      // Un faltante menor a medio mm es ruido: lo programado ya alcanza.
+      if (needed > 0.5) {
+        return {
+          point, needed,
+          trigger: byCadence && due != null ? 'frecuencia' : byThreshold ? 'umbral' : 'sin_riego_previo',
+          daysSinceLast: last ? daysFrom(last, point.date) : null,
+          scheduledMm: round1(day?.irrigation_mm || 0),
+          rainMm: round1(day?.effective_rainfall_mm ?? day?.rainfall_mm ?? 0),
+        };
+      }
+    }
+    // Un riego programado reinicia la frecuencia del turno.
+    if ((day?.irrigation_mm || 0) > 0) last = point.date;
+  }
+  return null;
+}

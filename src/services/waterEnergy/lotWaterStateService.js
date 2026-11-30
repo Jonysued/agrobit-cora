@@ -8,7 +8,7 @@ import { soilBehaviorService } from './soilBehaviorService';
 import { selectGaritaStation, aggregateGaritaObservations, observationsThroughStationReading, dailyReadingCounts, fillWeatherGaps } from './garitaWeather';
 import { readPages } from '@/lib/readPages';
 import { probeDataWarning } from './engine/probeStatus';
-import { advanceLotCycle, lotCycleLoss } from './soilResponse';
+import { advanceLotCycle, lotCycleLoss, scaleLossByCanopy } from './soilResponse';
 import { reconstructProfile } from './engine/profileTimeline';
 
 // ============================================================
@@ -156,6 +156,12 @@ function referenceKc(ctx, model, date) {
   if (!probeId) return null;
   const key = `${probeId}|${date}`;
   if (ctx.referenceKcCache.has(key)) return ctx.referenceKcCache.get(key);
+  // Si se sabe en qué lote está instalada la sonda, ese lote es la referencia.
+  const siteLot = ctx.allLots.find(l => l.id === ctx.probes?.find(p => p.id === probeId)?.lot_id);
+  if (siteLot) {
+    const siteKc = kcService.kcForLotDate(siteLot, date, ctx.profiles.find(p => p.lot_id === siteLot.id));
+    if (Number.isFinite(siteKc)) { ctx.referenceKcCache.set(key, siteKc); return siteKc; }
+  }
   const linked = ctx.profiles.filter(p => p.probe_id === probeId
     || (p.soil_behavior_model_id && ctx.models.some(m => m.id === p.soil_behavior_model_id && m.reference_probe_id === probeId)));
   const kc = linked.map(p => {
@@ -266,11 +272,11 @@ async function computeLot(lot, ctx, withHistory) {
     // and account only for elapsed time; never subtract a whole future day.
     if (day === end && obs.meanEto != null) eto = Math.max(eto ?? 0, obs.meanEto);
     const kc = kcService.kcForLotDate(lot, day, profile);
-    const learned = eto != null ? lotCycleLoss(model, { date: day, eto,
+    const learned = eto != null ? scaleLossByCanopy(lotCycleLoss(model, { date: day, eto,
       meanEto: obs.meanEto, cycle: lotCycle,
       // A completed historical day may use its actual observed close.
       // Today's open day must still use only previously confirmed evidence.
-      learningThrough: day < end ? day : dayAfter(day, -1) }) : null;
+      learningThrough: day < end ? day : dayAfter(day, -1) }), kc, referenceKc(ctx, model, day)) : null;
     dailyLoss.set(day, learned ?? (kc != null && eto != null ? round1(eto * kc * etcCorrectionFactor) : 0));
   }
   const deliveries = (actualSinceAnchor.deliveries || []).filter(d => d.lotId === lot.id)
