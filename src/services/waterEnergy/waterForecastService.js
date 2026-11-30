@@ -9,7 +9,7 @@ import { irrigationRecommendationService } from './irrigationRecommendationServi
 import { lotWaterStateService } from './lotWaterStateService';
 import { runUsefulWaterScenario } from './engine/waterBalanceEngine';
 import { capDailyIrrigation } from './engine/recommendationMath';
-import { advanceLotCycle, lotCycleLoss, scaleLossByCanopy } from './soilResponse';
+import { advanceLotCycle, lotScaleCycleLoss, scaleLossByCanopy } from './soilResponse';
 
 // ============================================================
 // waterForecastService — orquestador del módulo Water & Energy.
@@ -65,7 +65,7 @@ function forecastInputs(weatherDays, lot, profile, etcCorrectionFactor = 1, post
   return (weatherDays || []).map(w => {
     const kc = kcService.kcForLotDate(lot, w.date, profile);
     cycle = advanceLotCycle(cycle, pendingRecharge);
-    const profileLoss = scaleLossByCanopy(lotCycleLoss(model, { date: w.date, eto: w.eto_mm ?? 0,
+    const profileLoss = scaleLossByCanopy(lotScaleCycleLoss(model, { date: w.date, eto: w.eto_mm ?? 0,
       meanEto, cycle }), kc, referenceKcs[w.date]);
     const factor = 1;
     pendingRecharge = (w.effective_rainfall_mm ?? w.rainfall_mm ?? 0)
@@ -113,6 +113,7 @@ function forecastQuality(curve, weatherDays, kcMissing) {
   if (anchorAgeDays != null && anchorAgeDays > 30) warnings.push(`estado inicial con ${anchorAgeDays} días de antigüedad`);
   if (anchorAgeDays > 0 && observedAgeHours == null) warnings.push('sin meteorología observada para reconstruir el estado');
   else if (anchorAgeDays > 0 && observedAgeHours > 24) warnings.push('meteorología observada desactualizada');
+  if (curve.model && curve.data_quality?.probe_area_factor == null) warnings.push(`factor sonda/lote todavía no aprendido (${curve.data_quality?.probe_area_factor_samples ?? 0} de 3 riegos registrados con respuesta de la sonda): el consumo de la sonda se usa sin convertir`);
   if (curve.data_quality?.backup_weather_days > 0) warnings.push(`Garita sin datos en ${curve.data_quality.backup_weather_days} días: se usó ET0 y lluvia de ${curve.data_quality.backup_weather_station}`);
   if (curve.data_quality?.estimated_eto_days > 0) warnings.push(`ET0 estimada con promedio de Garita en ${curve.data_quality.estimated_eto_days} días sin lectura`);
   if (curve.data_quality?.missing_rain_days > 0) warnings.push(`sin lectura de lluvia de Garita en ${curve.data_quality.missing_rain_days} días`);

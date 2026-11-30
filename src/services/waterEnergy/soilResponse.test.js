@@ -125,3 +125,26 @@ test('el ajuste queda acotado para no inventar consumos extremos', () => {
   assert.equal(scaleLossByCanopy(5, 0.01, 0.6), 1); // mínimo 20 %
   assert.equal(scaleLossByCanopy(5, 2, 0.6), 7.5); // máximo 150 %
 });
+
+import { probeAreaFactor, lotScaleCycleLoss } from './soilResponse.js';
+
+const cycleModel = factor => ({
+  probe_area_factor: factor,
+  calibration_diagnostics: { last_probe_day: '2026-11-20', transfer_dynamics: {
+    version: 2, recent_loss_mm_day: 6, daily: [], daily_profile: [{ day: '2026-11-19', mm: 300 }, { day: '2026-11-20', mm: 294 }],
+  } },
+});
+
+test('el consumo de la sonda se convierte a la escala del lote con el factor aprendido', () => {
+  const opts = { date: '2026-11-21', eto: 6, meanEto: 6 };
+  assert.equal(lotCycleLoss(cycleModel(null), opts), 6);
+  assert.equal(lotScaleCycleLoss(cycleModel(1.5), opts), 4);
+});
+
+test('sin factor aprendido no se modifica el consumo', () => {
+  assert.equal(probeAreaFactor({}), 1);
+  assert.equal(probeAreaFactor({ probe_area_factor: null }), 1);
+  assert.equal(probeAreaFactor({ probe_area_factor: 1.4 }), 1.4);
+  const opts = { date: '2026-11-21', eto: 6, meanEto: 6 };
+  assert.equal(lotScaleCycleLoss(cycleModel(null), opts), lotCycleLoss(cycleModel(null), opts));
+});

@@ -135,3 +135,20 @@ export function scaleLossByCanopy(loss, lotKc, referenceKc) {
   const ratio = Math.min(1.5, Math.max(0.2, lotKc / referenceKc));
   return Math.round(loss * ratio * 10) / 10;
 }
+
+// La sonda está junto al gotero y registra más agua que la lámina promedio
+// del lote. El servidor aprende ese factor (subida de la sonda / mm
+// aplicados). El consumo de la sonda se divide por él para restarlo en la
+// misma escala en que se suma el riego del lote; la recarga del lote se
+// multiplica por él al compararla con las subidas típicas de la sonda.
+export function probeAreaFactor(model) {
+  const factor = Number(model?.probe_area_factor);
+  return Number.isFinite(factor) && factor > 0 ? factor : 1;
+}
+
+export function lotScaleCycleLoss(model, options = {}) {
+  const factor = probeAreaFactor(model);
+  const cycle = options.cycle ? { ...options.cycle, rechargeMm: (options.cycle.rechargeMm || 0) * factor } : options.cycle;
+  const loss = lotCycleLoss(model, { ...options, cycle });
+  return Number.isFinite(loss) ? Math.round(loss / factor * 10) / 10 : loss;
+}

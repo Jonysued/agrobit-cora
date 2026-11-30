@@ -8,7 +8,7 @@ import { soilBehaviorService } from './soilBehaviorService';
 import { selectGaritaStation, aggregateGaritaObservations, observationsThroughStationReading, dailyReadingCounts, fillWeatherGaps } from './garitaWeather';
 import { readPages } from '@/lib/readPages';
 import { probeDataWarning } from './engine/probeStatus';
-import { advanceLotCycle, lotCycleLoss, scaleLossByCanopy } from './soilResponse';
+import { advanceLotCycle, lotScaleCycleLoss, scaleLossByCanopy } from './soilResponse';
 import { reconstructProfile } from './engine/profileTimeline';
 
 // ============================================================
@@ -272,7 +272,7 @@ async function computeLot(lot, ctx, withHistory) {
     // and account only for elapsed time; never subtract a whole future day.
     if (day === end && obs.meanEto != null) eto = Math.max(eto ?? 0, obs.meanEto);
     const kc = kcService.kcForLotDate(lot, day, profile);
-    const learned = eto != null ? scaleLossByCanopy(lotCycleLoss(model, { date: day, eto,
+    const learned = eto != null ? scaleLossByCanopy(lotScaleCycleLoss(model, { date: day, eto,
       meanEto: obs.meanEto, cycle: lotCycle,
       // A completed historical day may use its actual observed close.
       // Today's open day must still use only previously confirmed evidence.
@@ -348,6 +348,8 @@ async function computeLot(lot, ctx, withHistory) {
     origin: anchor.source,
     anchored_at: anchor.date,
     data_quality: {
+      probe_area_factor: model?.probe_area_factor ?? null,
+      probe_area_factor_samples: model ? (model.probe_area_factor_samples ?? 0) : null,
       irrigation_warnings: irrigationWarnings,
       irrigation_source: 'monitoreo',
       last_recorded_irrigation_date: lastRecorded,
