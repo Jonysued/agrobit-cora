@@ -5,7 +5,8 @@ import { densityOf } from '@/lib/farmCalculations';
 import { kcService } from './kcService';
 import { soilWaterService, computeProfileConfig, fullProfileDepthCm, DEFAULT_FULL_PROFILE_DEPTH_CM } from './soilWaterService';
 import { soilBehaviorService } from './soilBehaviorService';
-import { selectGaritaStation, aggregateGaritaObservations, observationsThroughStationReading } from './garitaWeather';
+import { selectGaritaStation, aggregateGaritaObservations, observationsThroughStationReading, dailyReadingCounts, fillWeatherGaps } from './garitaWeather';
+import { readPages } from '@/lib/readPages';
 import { advanceLotCycle, lotCycleLoss } from './soilResponse';
 import { reconstructProfile } from './engine/profileTimeline';
 
@@ -47,6 +48,25 @@ const todayStr = () => businessDay();
 const dayAfter = (iso, n) => { const d = new Date(`${iso}T12:00:00`); d.setDate(d.getDate() + n); return isoDay(d); };
 // Límite de reconstrucción hacia atrás (días) desde el ancla
 const MAX_HISTORY_DAYS = 180;
+// Días sin riegos registrados tras los cuales la recomendación se bloquea.
+const NO_IRRIGATION_RECORD_DAYS = 10;
+
+// Inicio de la ventana de clima: el estado inicial más antiguo (con un
+// día de margen), acotado al máximo de reconstrucción.
+function weatherWindowStart(states) {
+  const oldest = (states || []).map(s => Date.parse(s.timestamp)).filter(Number.isFinite)
+    .reduce((min, t) => Math.min(min, t), Date.now());
+  return new Date(Math.max(oldest - 2 * 86400000, Date.now() - MAX_HISTORY_DAYS * 86400000)).toISOString();
+}
+
+// Lecturas de una estación desde una fecha, paginadas. Una estación que
+// copia cada lectura a varias fincas se lee de una sola finca.
+async function observationsSince(station, sinceIso) {
+  const farmId = station.farm_ids?.[0] || station.farm_id || null;
+  const criteria = { weather_station_id: station.id, timestamp: { $gte: sinceIso } };
+  if (farmId) criteria.farm_id = farmId;
+  return readPages((limit, offset) => backend.entities.WeatherObservation.filter(criteria, '-timestamp', limit, offset));
+}
 
 
 // ---- Fondo del perfil completo (0–N cm) de un lote ----
@@ -103,10 +123,27 @@ async function loadContext(lots) {
   // Una sola serie observada de Garita para TODOS los lotes, aunque
   // Garita esté vinculada únicamente a una finca en la configuración.
   const garita = selectGaritaStation(stations);
-  const observations = garita
-    ? await backend.entities.WeatherObservation.filter({ weather_station_id: garita.id }, '-timestamp', 2000)
-    : [];
-  const observed = aggregateGaritaObservations(observationsThroughStationReading(garita, observations));
+  // Respaldo: otra estación activa del campo. Solo cubre los días en que
+  // Garita no midió (estación caída); nunca reemplaza un día completo.
+  const backupStation = garita
+    ? stations.find(s => s.id !== garita.id && s.active !== false && s.connection_type === 'api') || null
+    : null;
+  // El balance se reconstruye desde el estado inicial más antiguo: el
+  // clima se lee completo desde esa fecha (la API corta cada consulta
+  // en 1000 filas; con una sola consulta faltaban semanas de Garita).
+  const since = weatherWindowStart(states);
+  const [observations, backupObservations] = await Promise.all([
+    garita ? observationsSince(garita, since) : [],
+    backupStation ? observationsSince(backupStation, since) : [],
+  ]);
+  const primaryObservations = observationsThroughStationReading(garita, observations);
+  const secondaryObservations = backupStation ? observationsThroughStationReading(backupStation, backupObservations) : [];
+  const observed = {
+    ...fillWeatherGaps(aggregateGaritaObservations(primaryObservations), dailyReadingCounts(primaryObservations),
+      backupStation ? aggregateGaritaObservations(secondaryObservations) : null, dailyReadingCounts(secondaryObservations),
+      { today: todayStr() }),
+    backupStationName: backupStation?.name || null,
+  };
   const [observedIrrigation, devices] = await Promise.all([monitoringService.observed(lots, designs), monitoringService.devices()]);
   programs = assignedPrograms(programs, devices);
   return { profiles, models, states, configs, garita, observed, programs, designs, allLots, referenceKcCache: new Map(), observedIrrigation };
@@ -266,6 +303,18 @@ async function computeLot(lot, ctx, withHistory) {
     .map(([date, mm]) => ({ date, mm }))
     .sort((a, b) => a.date.localeCompare(b.date));
   const daily_change_mm = timeline?.change24h ?? null;
+  // Sin riegos registrados el balance cree que el lote no se regó y
+  // pediría agua de más. Mientras Monitoreo no tenga los riegos reales
+  // del lote, no se recomiendan horas para él.
+  const irrigationWarnings = [...(actualSinceAnchor.warnings.get(lot.id) || [])];
+  const lastRecorded = [...(ctx.observedIrrigation.byLot.get(lot.id)?.values() || [])]
+    .filter(row => row.seconds > 0).map(row => row.date).sort().at(-1) || null;
+  const silenceStart = dayAfter(end, -(NO_IRRIGATION_RECORD_DAYS - 1));
+  if (anchor.date < silenceStart && (!lastRecorded || lastRecorded < silenceStart)) {
+    irrigationWarnings.push(lastRecorded
+      ? `sin riegos registrados en Monitoreo desde el ${lastRecorded}: registrá los riegos del lote para recibir una recomendación`
+      : 'el lote no tiene riegos registrados en Monitoreo: registrá sus riegos para recibir una recomendación');
+  }
   return {
     lot, profile, config, model,
     efficiency,
@@ -287,8 +336,11 @@ async function computeLot(lot, ctx, withHistory) {
     origin: anchor.source,
     anchored_at: anchor.date,
     data_quality: {
-      irrigation_warnings: actualSinceAnchor.warnings.get(lot.id) || [],
+      irrigation_warnings: irrigationWarnings,
       irrigation_source: 'monitoreo',
+      last_recorded_irrigation_date: lastRecorded,
+      backup_weather_days: (obs.filledDays || []).filter(day => day >= anchor.date && day <= end).length,
+      backup_weather_station: obs.backupStationName || null,
       anchor_date: anchor.date,
       observed_weather_last_at: obs?.lastObservationAt || null,
       observed_weather_station: ctx.garita?.name || null,

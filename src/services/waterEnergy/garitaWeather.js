@@ -112,3 +112,44 @@ export function observationsThroughStationReading(station, observations) {
   if (station?.provider !== 'davis' || !Number.isFinite(reading)) return observations;
   return observations.filter(row => Date.parse(row.timestamp) <= reading);
 }
+
+// Lecturas únicas por día local (una estación puede copiar cada lectura a varias fincas).
+export function dailyReadingCounts(observations) {
+  const seen = new Set();
+  const counts = new Map();
+  for (const o of observations || []) {
+    if (!o.timestamp || Number.isNaN(Date.parse(o.timestamp)) || seen.has(o.timestamp)) continue;
+    seen.add(o.timestamp);
+    const day = dayKey(o.timestamp);
+    counts.set(day, (counts.get(day) || 0) + 1);
+  }
+  return counts;
+}
+
+// Un día de Garita con pocas lecturas (estación caída) no tiene ET0 ni
+// lluvia confiables. Antes de recurrir al promedio histórico de Garita
+// se usa lo medido ese mismo día por otra estación del campo. El día en
+// curso nunca se reemplaza: siempre está incompleto.
+export const MIN_DAILY_READINGS = 24;
+export function fillWeatherGaps(primary, primaryCounts, backup, backupCounts, { today = null, minReadings = MIN_DAILY_READINGS } = {}) {
+  const byDay = new Map(primary.byDay);
+  const filledDays = [];
+  if (backup) {
+    for (const [day, value] of backup.byDay) {
+      if (day === today) continue;
+      const own = byDay.get(day);
+      if (own && own.eto != null && (primaryCounts.get(day) || 0) >= minReadings) continue;
+      if ((backupCounts.get(day) || 0) < minReadings || value.eto == null) continue;
+      byDay.set(day, { ...own, rain: value.rain, eto: value.eto });
+      filledDays.push(day);
+    }
+  }
+  filledDays.sort();
+  // La lluvia normalizada viaja aparte: los días reemplazados toman la de respaldo.
+  const replaced = new Set(filledDays);
+  const rainEntries = primary.rainEntries
+    ? [...primary.rainEntries.filter(entry => !replaced.has(entry.day)),
+      ...(backup?.rainEntries || []).filter(entry => replaced.has(entry.day))]
+    : primary.rainEntries;
+  return { ...primary, byDay, rainEntries, filledDays };
+}
