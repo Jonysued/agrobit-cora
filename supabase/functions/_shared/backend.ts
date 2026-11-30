@@ -1,9 +1,11 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { createInternalFetch } from './internalFetch.js';
 
 const url = Deno.env.get('SUPABASE_URL')!;
 const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 const client = createClient(url, serviceRoleKey, {
   auth: { persistSession: false, autoRefreshToken: false },
+  global: { fetch: createInternalFetch() },
 });
 // Consultas paginadas de calibración (la API genérica limita cada lista a 1000 filas).
 export const serviceClient = client;

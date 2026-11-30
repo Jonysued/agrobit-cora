@@ -89,3 +89,27 @@ test('una referencia antigua de secado cero no bloquea un nuevo ciclo', () => {
   assert.equal(d.recent_loss_mm_day, 1.5);
   assert.equal(d.recent_clean_sample_count, 1);
 });
+
+test('ventana terminal: una muestra por ciclo, confirmada sin usar el futuro', async () => {
+  const { terminalDrydownWindows } = await import('./probeWindows.js');
+  const start=Date.parse('2026-10-01T00:00:00-03:00');
+  const snapshots=Array.from({length:55},(_,i)=>({time:start+i*3600000,mm:i===0?100:i<14?120-(i-1):107-(i-13)/12}));
+  const options={asOf:'2026-10-05T12:00:00Z'};
+  assert.equal(terminalDrydownWindows(snapshots,options).length,0,'unfinished cycle remains provisional');
+  const complete=[...snapshots,{time:start+55*3600000,mm:120}];
+  const windows=terminalDrydownWindows(complete,options);
+  assert.equal(windows.length,1,'overlapping half-hour windows must not inflate samples');
+  assert.equal(windows[0].loss_mm,2);
+  assert.equal(windows[0].confirmed_at,complete.at(-1).time);
+  assert.equal(terminalDrydownWindows(complete,{asOf:'2026-10-03T12:00:00Z'}).length,0,'today is not a completed day');
+  const gap=complete.filter((_,i)=>i<35||i>40);
+  assert.equal(terminalDrydownWindows(gap,options).length,0,'a gap cannot certify stabilization');
+});
+
+test('ventana terminal no acepta drenaje que todavía desacelera', async () => {
+  const { terminalDrydownWindows } = await import('./probeWindows.js');
+  const start=Date.parse('2026-10-01T00:00:00Z');
+  const s=Array.from({length:55},(_,i)=>({time:start+i*3600000,mm:i===0?100:100+40*Math.exp(-(i-1)/12)}));
+  s.push({time:start+55*3600000,mm:140});
+  assert.equal(terminalDrydownWindows(s,{asOf:'2026-10-05T12:00:00Z'}).length,0);
+});

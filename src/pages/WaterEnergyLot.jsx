@@ -1,3 +1,4 @@
+import LotSoilProfileButton from '@/components/waterEnergy/LotSoilProfileButton';
 import InitialMoistureNotice from '@/components/waterEnergy/InitialMoistureNotice';
 import { monitoringService } from '@/services/irrigation/monitoringService';
 import React, { useEffect, useState } from 'react';
@@ -12,6 +13,9 @@ import ScheduledIrrigationPanel from '@/components/waterEnergy/ScheduledIrrigati
 import InitialStateConfig from '@/components/waterEnergy/InitialStateConfig';
 import { waterForecastService, CONFIG_LABELS } from '@/services/waterEnergy';
 import { backend } from '@/api/backendClient';
+import { useIsMobile } from '@/hooks/use-mobile';
+import { MobilePage, MobileAction, mobileNumber } from '@/components/mobile/MobileUI';
+import { MobileDisclosure } from '@/components/mobile/MobileUI';
 
 const round1 = n => Math.round(n * 10) / 10;
 const SOURCE_LABEL = {
@@ -34,15 +38,18 @@ const noForecastReason = detail => {
 };
 
 export default function WaterEnergyLot() {
+  const mobile = useIsMobile();
   const { lotId } = useParams();
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
   useEffect(() => {
-    setDetail(null);
+    let cancelled = false;
+    setError(null);
     waterForecastService.getLotDetail(lotId)
-      .then(d => (d ? setDetail(d) : setError(true)))
-      .catch(() => setError(true));
+      .then(d => { if (!cancelled) { if (d) setDetail(d); else setError(true); } })
+      .catch(() => { if (!cancelled) setError(true); });
+    return () => { cancelled = true; };
   }, [lotId, reloadKey]);
   // Si el productor modifica el cronograma (IrrigationProgram), la
   // curva futura de Suma de perfil se recalcula inmediatamente.
@@ -54,13 +61,15 @@ export default function WaterEnergyLot() {
     const timer = setInterval(change, 60000);
     return () => { unsubscribe(); stop(); window.removeEventListener('lucient:data-mutated', change); clearInterval(timer); };
   }, []);
-  if (!detail) return error ? <div className="p-6 text-sm text-slate-500">Lote no encontrado.</div> : <LoadingState />;
+  if (error || !detail || detail.lot?.id !== lotId) return error ? <div className="p-6 text-sm text-slate-500">Lote no encontrado.</div> : <LoadingState />;
   const { lot, profile, state, model } = detail;
+  if (mobile) return <MobilePage title={lot.name} subtitle={`${lot.farm} · ${lot.crop} · ${mobileNumber(lot.area_ha)} ha`} back={{to:'/riego?tab=balance',label:'Balance hídrico'}}><InitialMoistureNotice/><LotSoilProfileButton key={lot.id} lot={lot} onSaved={()=>setReloadKey(k=>k+1)}/>{detail.forecast_status==='ok'?<><div className="mobile-card"><p className="mobile-kicker">Humedad estimada</p><div className="mobile-pair"><div className="mobile-value">{mobileNumber(state.total_profile_water_mm)} <small>mm</small></div><span className={`mobile-badge ${state.status==='RECARGAR'?'warn':''}`}>{state.status==='RECARGAR'?'Bajo umbral':'Sobre umbral'}</span></div><p className="mobile-muted">{state.daily_change_mm!=null?`${state.daily_change_mm>0?'+':''}${mobileNumber(state.daily_change_mm)} mm en las últimas 24 h`:`${mobileNumber(state.available_water_percent)}% de agua útil`}</p></div><MoistureChart detail={detail} compact/><MobileDisclosure title="Recomendación y calidad del pronóstico"><RecommendationCard detail={detail}/>{detail.forecast_quality?.warnings?.map(w=><p className="mobile-note" key={w}>{w}</p>)}{detail.below_wilting&&<p className="mobile-note">La proyección alcanza el punto de marchitez sin riego adicional.</p>}</MobileDisclosure><MobileAction to="/riego?tab=recomendaciones">Ver recomendación del turno</MobileAction></>:<p role="status" className="mobile-note">{noForecastReason(detail)}</p>}{profile&&<MobileDisclosure title="Parámetros y estado inicial"><p className="mobile-muted">Modelo: {model?.name||'Sin modelo vinculado'}</p><p className="mobile-muted">Capacidad de campo: {mobileNumber(state?.field_capacity_storage_mm)} mm · umbral: {mobileNumber(state?.recharge_storage_mm)} mm</p><p className="mobile-muted">Kc: {mobileNumber(detail.kc)} · objetivo: {mobileNumber(state?.target_storage_mm)} mm</p><InitialStateConfig detail={detail} onSaved={()=>setReloadKey(k=>k+1)}/></MobileDisclosure>}<MobileDisclosure title="Riegos y lluvias del lote">{(detail.events?.observed||[]).slice(-14).reverse().map(e=><div className="mobile-state-row" key={e.date}><span>{new Date(e.date+'T12:00:00').toLocaleDateString('es-AR')}</span><b>{mobileNumber(e.seconds/3600)} h · {e.mm==null?'Lámina desconocida':`${mobileNumber(e.mm)} mm`}{e.inProgress?' · en curso':''}</b></div>)}{(detail.events?.rain||[]).slice(-14).map(e=><p className="mobile-muted" key={e.date}>Lluvia {e.date}: {mobileNumber(e.mm)} mm</p>)}<MobileAction secondary to="/riego?tab=monitoreo">Ver en Monitoreo</MobileAction></MobileDisclosure><MobileDisclosure title="Riegos programados"><ScheduledIrrigationPanel detail={detail}/></MobileDisclosure></MobilePage>;
   return (
     <div className="mx-auto max-w-[1400px] space-y-5 p-4 md:p-6">
       <Link to="/riego?tab=balance" className="inline-flex items-center gap-1.5 text-sm font-semibold text-emerald-800 hover:underline"><ArrowLeft size={15} />Volver a Balance hídrico</Link>
       <ModuleHeader />
       <InitialMoistureNotice />
+      <LotSoilProfileButton key={lot.id} lot={lot} onSaved={() => setReloadKey(k => k + 1)} />
       <div>
         <h2 className="text-lg font-bold text-charcoal">{lot.name}</h2>
         <p className="text-xs text-slate-500">{lot.farm} · {lot.crop} · {lot.area_ha} ha{lot.sector ? ` · ${lot.sector}` : ''}</p>

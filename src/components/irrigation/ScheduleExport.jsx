@@ -1,5 +1,4 @@
 import React,{useState} from 'react';
-import { jsPDF } from 'jspdf';
 import { FileDown } from 'lucide-react';
 
 const MONTHS=['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
@@ -12,10 +11,13 @@ export default function ScheduleExport({programs,lots}){
   const [year,setYear]=useState(today.getFullYear());
   const [month,setMonth]=useState(today.getMonth());
   const [busy,setBusy]=useState(false);
+  const [error,setError]=useState(false);
   const years=[...new Set([...(programs||[]).map(p=>Number((p.date||'').slice(0,4))).filter(Boolean),today.getFullYear()])].sort();
 
-  const buildPdf=()=>{
-    setBusy(true);
+  const buildPdf=async()=>{
+    setBusy(true);setError(false);
+    try {
+    const { jsPDF } = await import('jspdf');
     const doc=new jsPDF({orientation:'landscape',unit:'mm',format:'a4'});
     const mm=String(month+1).padStart(2,'0');
     const monthProgs=[...(programs||[])].filter(p=>(p.date||'').startsWith(`${year}-${mm}`))
@@ -58,7 +60,8 @@ export default function ScheduleExport({programs,lots}){
     if(!monthProgs.length){doc.setFontSize(10);doc.setTextColor(130);doc.text('Sin programas configurados para este mes.',12,40);}
 
     doc.save(`cronograma-riego-${mm}-${year}.pdf`);
-    setBusy(false);setOpen(false);
+    setOpen(false);
+    } catch { setError(true); } finally { setBusy(false); }
   };
 
   return (
@@ -77,7 +80,7 @@ export default function ScheduleExport({programs,lots}){
               {years.map(y=><option key={y} value={y}>{y}</option>)}
             </select>
           </div>
-          <button onClick={buildPdf} disabled={busy} className="mt-3 w-full rounded-lg bg-emerald-900 py-2 text-xs font-bold text-white transition hover:bg-emerald-800 disabled:opacity-60">
+          {error&&<p role="alert" className="text-xs text-red-700">No se pudo generar el PDF. Reintentá.</p>}<button onClick={buildPdf} disabled={busy} className="mt-3 w-full rounded-lg bg-emerald-900 py-2 text-xs font-bold text-white transition hover:bg-emerald-800 disabled:opacity-60">
             {busy?'Generando…':'Descargar PDF'}
           </button>
         </div>

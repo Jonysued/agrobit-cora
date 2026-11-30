@@ -13,7 +13,11 @@ const IrrigationRecommendations = lazy(() => import('@/components/irrigation/Irr
 import { useFarm } from '@/lib/FarmContext';
 import { useAuth } from '@/lib/AuthContext';
 import LoadingState from '@/components/LoadingState';
-import ProgramForm from '@/components/irrigation/ProgramForm';
+const ProgramForm = lazy(() => import('@/components/irrigation/ProgramForm'));
+import { useIsMobile } from '@/hooks/use-mobile';
+import { MobilePage, MobileAction } from '@/components/mobile/MobileUI';
+import MobileWaterSummary from '@/components/mobile/MobileWaterSummary';
+import { backend } from '@/api/backendClient';
 import ProgramList from '@/components/irrigation/ProgramList';
 import MonthlySchedule from '@/components/irrigation/MonthlySchedule';
 
@@ -21,16 +25,28 @@ export default function Irrigation(){
   const d=useFarm();
   const {user}=useAuth();
   const regador=user?.role==='regador';
+  const mobile=useIsMobile();
+  const [showForm,setShowForm]=useState(false);
   const [edit,setEdit]=useState(null);
   const [params, setParams] = useSearchParams();
-  const tab = regador ? "monitoreo" : ["balance", "cronograma", "monitoreo", "recomendaciones", "sensores"].includes(params.get("tab")) ? params.get("tab") : "balance";
-  const devices=useQuery({queryKey:['program-form-devices',user?.id],queryFn:()=>monitoringService.devices(),enabled:!!user&&!regador&&tab==='cronograma',staleTime:30000,refetchInterval:60000});
-  const selectTab = value => { const next = new URLSearchParams(params); next.set("tab", value); next.delete("sonda"); next.delete("grafico"); if (value !== "monitoreo") next.delete("equipo"); setParams(next); };
+  const tab = regador ? "monitoreo" : ["balance", "cronograma", "monitoreo", "recomendaciones", "sensores", ...(mobile ? ["resumen"] : [])].includes(params.get("tab")) ? params.get("tab") : mobile ? "resumen" : "balance";
+  const devices=useQuery({queryKey:['irrigation-monitor', 'devices'],queryFn:()=>monitoringService.devices(),enabled:!!user&&!regador&&tab==='cronograma',staleTime:30000,refetchInterval:60000});
+  const selectTab = value => { const next = new URLSearchParams(params); next.set("tab", value); next.delete("sonda"); next.delete("grafico"); next.delete("programar"); if (value !== "monitoreo") next.delete("equipo"); setParams(next); };
   const selectToken = token => { const next = new URLSearchParams(params); next.set("tab", "monitoreo"); if (token) next.set("equipo", token); else next.delete("equipo"); setParams(next); };
-  if(regador)return <div className="mx-auto max-w-xl p-5 lg:p-8"><Suspense fallback={<LoadingState/>}><RegadorScanner token={params.get('equipo')} onSelectToken={selectToken}/></Suspense></div>;
+  if(regador && mobile && params.get('cuenta'))return <MobilePage title="Mi cuenta" back={{to:'/riego',label:'Monitoreo'}}><div className="mobile-card">{user?.full_name || user?.email}</div><MobileAction secondary onClick={()=>backend.auth.logout()}>Cerrar sesión</MobileAction></MobilePage>;
+  if(regador)return <div className={mobile ? 'mobile-regador-page' : 'mx-auto max-w-xl p-5 lg:p-8'}><Suspense fallback={<LoadingState/>}><RegadorScanner token={params.get('equipo')} onSelectToken={selectToken}/></Suspense></div>;
   if(d.loading)return <LoadingState/>;
   const lots=d.Lot||[],designs=d.IrrigationDesign||[];
   const programs=assignedPrograms(d.IrrigationProgram||[],devices.data||[]).sort((a,b)=>(a.start_time||'').localeCompare(b.start_time||''));
+  if(mobile){
+    const titles={resumen:'Riego',balance:'Balance hídrico',cronograma:'Cronograma',monitoreo:'Monitoreo',recomendaciones:'Recomendaciones',sensores:'Sensores'};
+    return <MobilePage><div className="mobile-water-tabs" role="tablist" aria-label="Secciones de riego">{[['resumen','Resumen'],['balance','Balance'],['cronograma','Cronograma'],['monitoreo','Monitoreo'],['recomendaciones','Recomendaciones'],['sensores','Sensores']].map(([value,label])=><button key={value} role="tab" id={`mobile-tab-${value}`} aria-selected={tab===value} aria-controls={`mobile-panel-${value}`} onClick={()=>{selectTab(value);setShowForm(false);}}>{label}</button>)}</div>{!params.get('sonda') && <h1>{titles[tab]}</h1>}<div role="tabpanel" id={`mobile-panel-${tab}`} aria-labelledby={`mobile-tab-${tab}`}><Suspense fallback={<LoadingState/>}>
+      {tab==='resumen'?<MobileWaterSummary/>:tab==='balance'?<WaterBalance embedded/>:tab==='sensores'?(params.get('sonda')?<SensorDetail embedded probeIdProp={params.get('sonda')}/>:<Sensors embedded/>):tab==='recomendaciones'?<IrrigationRecommendations/>:tab==='monitoreo'?<IrrigationMonitor lots={lots} token={params.get('equipo')} onSelectToken={selectToken}/>:<>
+        {devices.isError&&<p role="alert" className="mobile-note">No se pudieron cargar las asignaciones. <button onClick={()=>devices.refetch()}>Reintentar</button></p>}
+        {showForm||edit||params.get('programar')?<><MobileAction secondary onClick={()=>{setShowForm(false);setEdit(null);selectTab('cronograma');}}>‹ Volver al cronograma</MobileAction><div className="mt-4"><ProgramForm devices={devices.data||[]} key={edit?.id||'new'} lots={lots} designs={designs} programs={programs} edit={edit} onSaved={async()=>{setEdit(null);setShowForm(false);selectTab('cronograma');await d.refetch();}} onCancel={()=>{setEdit(null);setShowForm(false);selectTab('cronograma');}}/></div></>:<><MobileAction onClick={()=>setShowForm(true)}>+ Programar riego</MobileAction><div className="mt-4"><ProgramList programs={programs} lots={lots} onEdit={p=>{setEdit(p);setShowForm(true);}} onChange={d.refetch}/></div><details className="mobile-detail-toggle"><summary>Calendario mensual</summary><MonthlySchedule programs={programs} lots={lots}/></details></>}
+      </>}
+    </Suspense></div></MobilePage>;
+  }
   return <div className="mx-auto max-w-[1500px] p-5 lg:p-8">
     <div className="mb-7">
       <p className="text-sm font-bold uppercase tracking-[.18em] text-emerald-700">Manejo del recurso hídrico</p>

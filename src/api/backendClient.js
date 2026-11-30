@@ -1,3 +1,4 @@
+import { readPages } from '@/lib/readPages';
 import { isNative, authCallbackOrigin } from '@/lib/native';
 import { isOnline } from '@/lib/connectivity';
 import { configureOffline, cachedUser, setOfflineUser, entityRead, entityWrite, queueFile, networkFailure } from '@/lib/offline';
@@ -211,6 +212,7 @@ function entityApi(entityName) {
     ...raw,
     list: (sort = '-created_date', limit = 1000) => entityRead(table, 'all', () => raw.list(sort, null), {}, sort, limit),
     filter: (criteria = {}, sort = '-created_date', limit = 1000, offset = 0) => entityRead(table, JSON.stringify([criteria, sort, limit, offset]), () => raw.filter(criteria, sort, limit, offset), criteria, sort, limit, offset, true),
+    filterAll: (criteria = {}, sort = '-timestamp,-id') => entityRead(table, JSON.stringify(['range', criteria, sort]), () => readPages((limit, offset) => raw.filter(criteria, sort, limit, offset), { pageSize: 1000, concurrency: 4 }), criteria, sort, null),
     async get(id) { const rows = await entityRead(table, `id:${id}`, async () => [await raw.get(id)], { id }, '', 1); if (!rows[0]) throw new Error('Registro no disponible en este dispositivo.'); return rows[0]; },
     create: payload => entityWrite(table, 'create', payload.id, withoutUndefined(payload)),
     async bulkCreate(payloads) { const rows = []; for (const payload of payloads || []) rows.push(await entityWrite(table, 'create', payload.id, withoutUndefined(payload))); return rows; },

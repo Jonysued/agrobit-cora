@@ -1,5 +1,8 @@
+import LoadingState from '@/components/LoadingState';
 import OfflineStatus from '@/components/OfflineStatus';
-import React, { useState } from 'react';
+import { useIsMobile } from '@/hooks/use-mobile';
+import { MobileLayout } from '@/components/mobile/MobileUI';
+import React, { Suspense, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { ChartNoAxesCombined, Table2, Settings, Droplets, Zap, LogOut } from 'lucide-react';
@@ -14,7 +17,9 @@ export default function AppLayout() {
   const location = useLocation();
   const regador = user?.role === 'regador';
   const [accountOpen, setAccountOpen] = useState(false);
+  const mobile = useIsMobile();
   const navClass = isActive => `flex min-h-11 min-w-0 items-center justify-center gap-2 rounded-xl px-1 text-sm font-semibold transition-all sm:shrink-0 sm:px-3 ${isActive ? 'bg-white text-emerald-950 shadow-sm' : 'text-white/70 hover:bg-white/10 hover:text-white'}`;
+  if (mobile) return <MobileLayout><Suspense fallback={<LoadingState />}><Outlet /></Suspense></MobileLayout>;
   return <div className={`lucient-shell text-slate-900 ${Capacitor.getPlatform() === 'ios' ? 'lucient-native-ios' : ''}`}>
     <header className="lucient-header sticky top-0 z-40 shrink-0 border-b border-white/10 bg-gradient-to-r from-emerald-950 via-emerald-900 to-emerald-800 shadow-[0_10px_30px_rgba(11,37,38,.16)]">
       <div className="mx-auto flex min-h-14 max-w-[1700px] flex-nowrap items-center gap-1 px-2 sm:min-h-[4.5rem] sm:gap-4 sm:px-5">
@@ -27,6 +32,6 @@ export default function AppLayout() {
       </div>
     </header>
     {regador && <Dialog open={accountOpen} onOpenChange={setAccountOpen}><DialogContent><DialogHeader><DialogTitle>Mi cuenta</DialogTitle></DialogHeader><button type="button" onClick={() => backend.auth.logout()} className="flex min-h-11 items-center justify-center gap-2 rounded-xl border px-4 py-3 font-semibold"><LogOut size={19} />Cerrar sesión</button></DialogContent></Dialog>}
-    <main className="relative isolate z-0"><OfflineStatus /><Outlet /></main>
+    <main className="relative isolate z-0"><OfflineStatus /><Suspense fallback={<LoadingState />}><Outlet /></Suspense></main>
   </div>;
 }

@@ -99,3 +99,32 @@ test('missing downloaded data is explicit and criteria reflect pending edits', (
   assert.equal(rows.filter(row => offline.matches(row, { farm: 'A', value: { $gte: 7 } })).length, 1);
   assert.equal(offline.overlay(rows, [{ kind: 'entity', table: 'lots', operation: 'delete', id: '1' }], 'lots').length, 1);
 });
+
+test('identical reads share one download and retries are not cached', async () => {
+  await offline.setOfflineUser({ id: 'read-performance', role: 'admin' });
+  navigator.onLine = true;
+  let downloads = 0, release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const load = async () => { downloads++; await gate; return [{ id: 'shared' }]; };
+  const first = offline.entityRead('lots', 'all', load);
+  const second = offline.entityRead('lots', 'all', load);
+  release();
+  assert.deepEqual(await first, await second);
+  assert.equal(downloads, 1);
+  await offline.entityRead('lots', 'all', load);
+  assert.equal(downloads, 2, 'deduplication must not turn into stale result caching');
+});
+
+test('a complete probe range survives offline without truncating its pages', async () => {
+  await offline.setOfflineUser({ id: 'range-performance', role: 'admin' });
+  navigator.onLine = true;
+  const rows = Array.from({ length: 3500 }, (_, i) => ({ id: `range-${i}`, probe_id: 'p1', timestamp: String(i).padStart(5, '0') }));
+  const query = { probe_id: 'p1' };
+  const online = await offline.entityRead('sensor_readings', 'complete-range', async () => rows, query, 'timestamp', null);
+  navigator.onLine = false;
+  const cached = await offline.entityRead('sensor_readings', 'complete-range', () => assert.fail('offline must not download'), query, 'timestamp', null);
+  assert.equal(online.length, 3500);
+  assert.deepEqual(cached, online);
+  await offline.setOfflineUser({ id: 'range-performance', role: 'regador' });
+  await assert.rejects(offline.entityRead('sensor_readings', 'complete-range', () => [], query, 'timestamp', null), /no están descargados/);
+});

@@ -7,15 +7,53 @@ export function selectGaritaStation(stations) {
 }
 
 const round1 = n => Math.round(n * 10) / 10;
-const dayKey = timestamp => new Intl.DateTimeFormat('en-CA', {
+const dayKeyFormatter = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'America/Argentina/Buenos_Aires', year: 'numeric', month: '2-digit', day: '2-digit',
-}).format(new Date(timestamp));
-const localHour = timestamp => Number(new Intl.DateTimeFormat('en-GB', {
+});
+const dayKey = timestamp => dayKeyFormatter.format(new Date(timestamp));
+const localHourFormatter = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'America/Argentina/Buenos_Aires', hour: '2-digit', hourCycle: 'h23',
-}).format(new Date(timestamp)));
-const localMinute = timestamp => Number(new Intl.DateTimeFormat('en-GB', {
+});
+const localHour = timestamp => Number(localHourFormatter.format(new Date(timestamp)));
+const localMinuteFormatter = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'America/Argentina/Buenos_Aires', minute: '2-digit',
-}).format(new Date(timestamp)));
+});
+const localMinute = timestamp => Number(localMinuteFormatter.format(new Date(timestamp)));
+
+
+// Legacy Davis rows at local midnight contain yesterday's counter, not
+// rain in a new interval. Keep the original rows and normalize on read.
+// A remainder not seen before midnight is retained on yesterday's date.
+export function normalizedRainObservations(observations) {
+  const rows = [...new Map((observations || []).filter(o => Number.isFinite(Date.parse(o.timestamp)))
+    .map(o => [o.timestamp, o])).values()].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+  const rawTotals = new Map();
+  const entries = [];
+  for (const row of rows) {
+    // Keep rejected raw records for audit, without transferring their rain.
+    if (row.quality_status === 'duplicate_daily_counter') continue;
+    const day = dayKey(row.timestamp);
+    const rain = Math.max(0, Number(row.rainfall_mm) || 0);
+    const previousDay = dayKey(Date.parse(row.timestamp) - 86400000);
+    const davis = row.source === 'davis';
+    const boundary = davis && localHour(row.timestamp) === 0 && localMinute(row.timestamp) < 15;
+    if (boundary && row.quality_status === 'day_boundary_increment') {
+      if (rain > 0) entries.push({ time: Date.parse(`${day}T00:00:00-03:00`) - 1,
+        day: previousDay, mm: rain });
+      continue;
+    }
+    if (boundary) {
+      const previous = rawTotals.get(previousDay);
+      // Without yesterday's counter the carry is ambiguous: don't invent
+      // rain in today's balance. Original observations remain intact.
+      const remainder = previous == null ? 0 : Math.max(0, rain - previous);
+      if (remainder > 0) entries.push({ time: Date.parse(`${day}T00:00:00-03:00`) - 1,
+        day: previousDay, mm: round1(remainder) });
+    } else if (rain > 0) entries.push({ time: Date.parse(row.timestamp), day, mm: rain });
+    rawTotals.set(day, (rawTotals.get(day) || 0) + rain);
+  }
+  return entries;
+}
 
 export function aggregateGaritaObservations(observations) {
   const raw = new Map();
@@ -34,7 +72,7 @@ export function aggregateGaritaObservations(observations) {
     if (!lastObservationAt || new Date(o.timestamp) > new Date(lastObservationAt)) lastObservationAt = o.timestamp;
     const day = dayKey(o.timestamp);
     const cur = raw.get(day) || { rain: 0, etoSum: 0, etoN: 0, etDayMax: null, lastEt: null, awaitingReset: false };
-    cur.rain += o.rainfall_mm || 0;
+    // Rain is normalized separately, including the midnight carry.
     if (o.et_day_mm != null) {
       const et = Number(o.et_day_mm);
       if (cur.lastEt != null && cur.lastEt - et >= 0.5) {
@@ -54,6 +92,10 @@ export function aggregateGaritaObservations(observations) {
     if (!cur.awaitingReset && o.eto_mm > 0) { cur.etoSum += o.eto_mm; cur.etoN++; }
     raw.set(day, cur);
   }
+  const rainEntries = normalizedRainObservations(observations);
+  for (const entry of rainEntries) {
+    if (raw.has(entry.day)) raw.get(entry.day).rain += entry.mm;
+  }
   const byDay = new Map();
   raw.forEach((v, day) => byDay.set(day, {
     rain: round1(v.rain),
@@ -61,5 +103,12 @@ export function aggregateGaritaObservations(observations) {
   }));
   const dailyEtos = [...byDay.values()].map(v => v.eto).filter(v => v != null);
   const meanEto = dailyEtos.length ? round1(dailyEtos.reduce((s, v) => s + v, 0) / dailyEtos.length) : null;
-  return { byDay, meanEto, lastObservationAt };
+  return { byDay, meanEto, lastObservationAt, rainEntries };
+}
+
+// Old API response timestamps must not make an offline Davis sensor look fresh.
+export function observationsThroughStationReading(station, observations) {
+  const reading = Date.parse(station?.last_data_at);
+  if (station?.provider !== 'davis' || !Number.isFinite(reading)) return observations;
+  return observations.filter(row => Date.parse(row.timestamp) <= reading);
 }

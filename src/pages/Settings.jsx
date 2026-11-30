@@ -3,10 +3,13 @@ import { useSearchParams } from 'react-router-dom';
 import { Database, History, Upload, Users, LogOut, Droplets } from 'lucide-react';
 import { backend } from '@/api/backendClient';
 import { useFarm } from '@/lib/FarmContext';
-import UserProfiles from '@/components/UserProfiles';
+const UserProfiles = lazy(() => import('@/components/UserProfiles'));
 import { useAuth } from '@/lib/AuthContext';
 import LoadingState from '@/components/LoadingState';
-import Production from '@/pages/Production';
+const Production = lazy(() => import('@/pages/Production'));
+import { Link } from 'react-router-dom';
+import { useIsMobile } from '@/hooks/use-mobile';
+import { MobileSettingsMenu } from '@/components/mobile/MobileUI';
 
 const WaterEnergyConfig = lazy(() => import('@/pages/WaterEnergyConfig'));
 
@@ -21,6 +24,7 @@ const types = {
 export default function Settings() {
   const d = useFarm();
   const { user } = useAuth();
+  const mobile = useIsMobile();
   const [params, setParams] = useSearchParams();
   const activeTab = params.get('tab') === 'usuarios' && user?.role === 'admin' ? 'usuarios' : params.get('tab') === 'produccion' ? 'produccion' : params.get('tab') === 'water-energy' ? 'water-energy' : 'administracion';
   const [type, setType] = useState('lotes');
@@ -51,14 +55,15 @@ export default function Settings() {
     await d.refetch();
     setBusy(false);
   };
+  if (mobile && !params.get('tab')) return <MobileSettingsMenu/>;
 
   return (
     <div className={`mx-auto p-5 lg:p-8 ${['produccion', 'water-energy'].includes(activeTab) ? 'max-w-[1400px]' : 'max-w-[1000px]'}`}>
-      <p className="text-sm font-bold uppercase tracking-widest text-emerald-700">Administración</p>
+      {mobile ? <Link className="mobile-back" to="/configuracion">‹ Configuración</Link> : <p className="text-sm font-bold uppercase tracking-widest text-emerald-700">Administración</p>}
       <h1 className="text-3xl font-bold">Configuración</h1>
-      {account}
+      {!mobile && account}
 
-      <nav className="my-6 flex gap-2 overflow-x-auto">
+      <nav className={`my-6 flex gap-2 overflow-x-auto ${mobile ? 'mobile-hidden' : ''}`}>
         {[
           ['administracion', 'Configuración general', Database],
           ['produccion', 'Históricos de producción', History],
@@ -76,8 +81,8 @@ export default function Settings() {
         ))}
       </nav>
 
-      {activeTab === 'water-energy' ? <Suspense fallback={<LoadingState />}><WaterEnergyConfig embedded /></Suspense> : activeTab === 'usuarios' ? <UserProfiles /> : activeTab === 'produccion' ? (
-        <Production embedded />
+      {activeTab === 'water-energy' ? <Suspense fallback={<LoadingState />}><WaterEnergyConfig embedded /></Suspense> : activeTab === 'usuarios' ? <Suspense fallback={<LoadingState />}><UserProfiles /></Suspense> : activeTab === 'produccion' ? (
+        <Suspense fallback={<LoadingState />}><Production embedded /></Suspense>
       ) : (
         <>
           <section className="rounded-2xl border bg-white p-6 shadow-sm">

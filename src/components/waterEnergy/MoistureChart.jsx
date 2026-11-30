@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { CartesianGrid, ComposedChart, Line, ReferenceArea, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { buildProfileSeries } from './profileChartSeries';
+import { addProbeOverlay, hoverPoint } from './profileChartHover';
 
 // SUMA DE PERFIL (mm de agua almacenada en el perfil del suelo) —
 // CURVA CALCULADA del lote: reconstrucción diaria desde el estado
@@ -20,9 +21,10 @@ const argentinaToday = () => new Intl.DateTimeFormat('en-CA', {
 const fmtX = t => new Date(t).toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' });
 const fmtTip = t => new Date(t).toLocaleDateString('es-AR', { dateStyle: 'medium' });
 const VIEW_MODES = [['week', '7 días'], ['month', '31 días']];
-const mm = value => `${Math.round(value * 10) / 10} mm`;
+const mm = value => `${Number(value).toLocaleString('es-AR', { maximumFractionDigits: 1 })} mm`;
 
-export default function MoistureChart({ detail }) {
+function ChartDisclosure({ compact, children }) { return compact ? <details className="mobile-detail-toggle"><summary>Detalle del día seleccionado</summary>{children}</details> : children; }
+export default function MoistureChart({ detail, compact = false }) {
   const { state, recommendation } = detail;
   // ---- Controles del encabezado ----
   const [showProbe, setShowProbe] = useState(false);
@@ -48,10 +50,10 @@ export default function MoistureChart({ detail }) {
   const forecastEndTs = dayTs(today) + 15 * DAY;
   const P = 'Sonda vinculada (medida)';
   const probeHistory = detail.model?.calibration_diagnostics?.transfer_dynamics?.daily_profile || [];
-  const probeByDay = new Map(probeHistory.map(p => [p.day, p.mm]));
-  const data = buildProfileSeries(detail, { H, S, R }, today).filter(d => d.t <= forecastEndTs)
-    .map(d => ({ ...d, [P]: showProbe && d.t === dayTs(isoDay(new Date(d.t)))
-      ? probeByDay.get(isoDay(new Date(d.t))) ?? null : null }));
+  const { data, keys: probeSegments } = addProbeOverlay(
+    buildProfileSeries(detail, { H, S, R }, today).filter(d => d.t <= forecastEndTs),
+    probeHistory, P, showProbe,
+  );
   const forecastDays = (detail.weather || []).filter(d => d.date > today && dayTs(d.date) <= forecastEndTs);
   const simulatedDays = forecastDays.filter(d => d.simulated);
   const observedForecastDays = forecastDays.filter(d => !d.simulated);
@@ -116,11 +118,34 @@ export default function MoistureChart({ detail }) {
   const recommendedIrrigation = (detail.scenarioWithIrrigation || []).find(p => p.date === activeDay)?.irrigation_mm;
   const historicRain = (detail.events?.rain || []).find(e => e.date === activeDay)?.mm;
   const historicIrrigation = (detail.events?.irrigation || []).find(e => e.date === activeDay)?.mm;
+  const tooltipSeries = [
+    { key: 'Histórico', color: '#111111' },
+    { key: 'Previsión sin riego', color: '#9ca3af' },
+    ...(showProbe ? [{ key: P, color: '#7c3aed' }] : []),
+    ...(hasScheduled ? [{ key: S, color: '#2563eb' }] : []),
+    ...(hasRec ? [{ key: R, color: '#16a34a' }] : []),
+  ];
+  const renderTooltip = ({ active, label }) => {
+    // Always resolve values by the shared timestamp, never by a line's point index.
+    const point = hoverPoint(filtered, label);
+    if (!active || !point) return null;
+    const isJump = point.t !== dayTs(isoDay(new Date(point.t))) && point.t !== todayTs;
+    return <div className="max-w-[min(300px,75vw)] rounded-xl border border-slate-200 bg-white p-3 text-xs shadow-lg" role="status">
+      <p className="mb-2 font-bold text-slate-800">{fmtTip(point.t)}{isJump ? ` · ${new Date(point.t).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}` : ''}</p>
+      {tooltipSeries.filter(series => Number.isFinite(point[series.key])).map(series => <div key={series.key} className="flex items-center justify-between gap-4 py-0.5">
+        <span className="flex items-center gap-1.5 text-slate-600"><i className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: series.color }} />{series.key}</span><b className="whitespace-nowrap text-slate-900">{mm(point[series.key])}</b>
+      </div>)}
+      <div className="mt-2 border-t border-slate-100 pt-2 text-slate-500">
+        {rechargeMm != null && <p>Umbral de recarga: {mm(rechargeMm)}</p>}
+        {fcMm != null && <p>Capacidad de campo: {mm(fcMm)}</p>}
+      </div>
+    </div>;
+  };
   const shiftDay = offset => setSelectedDay(isoDay(new Date(activeTs + offset * DAY)));
 
 
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+    <section className={`rounded-2xl border border-slate-200 bg-white p-5 shadow-sm ${compact ? 'mobile-compact-chart' : ''}`}>
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h2 className="text-lg font-bold text-charcoal">Suma del perfil</h2>
@@ -154,7 +179,7 @@ export default function MoistureChart({ detail }) {
         Pronóstico hasta 15 días · {forecastSource ? `Fuente: ${forecastSource}` : 'Sin pronóstico meteorológico real'}
         {simulatedDays.length > 0 && <span className="ml-2 font-semibold text-amber-700">· {simulatedDays.length} {simulatedDays.length === 1 ? 'día simulado' : 'días simulados'}</span>}
       </p>
-      <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/80 p-4" aria-live="polite">
+      <ChartDisclosure compact={compact}><div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/80 p-4" aria-live="polite">
         <div className="flex flex-wrap items-end gap-x-5 gap-y-2">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{fmtTip(activeTs)} · {isFuture ? (forecastDays.find(d => d.date === activeDay)?.simulated ? 'Simulación' : 'Pronóstico') : activeDay === today ? 'Hoy' : 'Histórico'}</p>
@@ -184,7 +209,7 @@ export default function MoistureChart({ detail }) {
           </p>
         )}
       </div>
-      <div className="mt-4 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
+      </ChartDisclosure><div className="mt-4 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
         {rechargeMm != null && <span><i className="mr-1.5 inline-block w-4 align-middle" style={{ borderTop: '2px dashed #ec407a' }} />Recarga {mm(rechargeMm)}</span>}
         {fcMm != null && <span><i className="mr-1.5 inline-block w-4 align-middle" style={{ borderTop: '2px dashed #38a8df' }} />Capacidad de campo {mm(fcMm)}</span>}
       </div>
@@ -202,11 +227,7 @@ export default function MoistureChart({ detail }) {
             <CartesianGrid vertical={false} stroke="#e2e8f0" strokeDasharray="3 4" />
             <XAxis dataKey="t" type="number" domain={[winStart, winEnd]} ticks={axisTicks} tickFormatter={fmtX} stroke="#94a3b8" tick={{ fontSize: 11, fill: '#475569' }} tickMargin={8} minTickGap={12} />
             <YAxis domain={[yMin, yMax]} stroke="#94a3b8" tick={{ fontSize: 11, fill: '#475569' }} tickMargin={6} />
-            <Tooltip
-              labelFormatter={fmtTip}
-              formatter={(v, name) => [v != null ? mm(v) : '—', name]}
-              contentStyle={{ borderRadius: 10, border: '1px solid #e2e8f0', fontSize: 12, boxShadow: '0 4px 12px rgba(0,0,0,0.06)' }}
-            />
+            <Tooltip content={renderTooltip} isAnimationActive={false} wrapperStyle={{ zIndex: 20, pointerEvents: 'none' }} />
             {hasRefs && (
               <>
                 <ReferenceArea y1={rechargeMm} y2={fcMm} fill="#eaf7f7" strokeOpacity={0} ifOverflow="visible" />
@@ -226,11 +247,11 @@ export default function MoistureChart({ detail }) {
                 ifOverflow="extendDomain"
               />
             )}
-            {showProbe && <Line data={dailyPoints.filter(d => d.t >= winStart && d.t <= winEnd).map(d => ({ ...d, [P]: probeByDay.get(isoDay(new Date(d.t))) ?? null }))} dataKey={P} stroke="#7c3aed" strokeWidth={2} dot={{ r: 2 }} activeDot={{ r: 4 }} connectNulls={false} />}
-            <Line dataKey="Histórico" stroke="#111111" strokeWidth={3} dot={false} activeDot={{ r: 4 }} connectNulls />
-            <Line dataKey="Previsión sin riego" stroke="#9ca3af" strokeWidth={3} dot={false} activeDot={{ r: 4 }} connectNulls />
-            {hasScheduled && <Line dataKey={S} stroke="#2563eb" strokeWidth={2.5} dot={false} activeDot={{ r: 4 }} connectNulls />}
-            {hasRec && <Line dataKey={R} stroke="#16a34a" strokeWidth={2.5} strokeDasharray="6 4" dot={false} activeDot={{ r: 4 }} connectNulls />}
+            {probeSegments.map(key => <Line key={key} name={P} isAnimationActive={false} dataKey={key} stroke="#7c3aed" strokeWidth={2} dot={{ r: 2 }} activeDot={{ r: 4 }} connectNulls />)}
+            <Line isAnimationActive={false} dataKey="Histórico" stroke="#111111" strokeWidth={3} dot={false} activeDot={{ r: 4 }} connectNulls />
+            <Line isAnimationActive={false} dataKey="Previsión sin riego" stroke="#9ca3af" strokeWidth={3} dot={false} activeDot={{ r: 4 }} connectNulls />
+            {hasScheduled && <Line isAnimationActive={false} dataKey={S} stroke="#2563eb" strokeWidth={2.5} dot={false} activeDot={{ r: 4 }} connectNulls />}
+            {hasRec && <Line isAnimationActive={false} dataKey={R} stroke="#16a34a" strokeWidth={2.5} strokeDasharray="6 4" dot={false} activeDot={{ r: 4 }} connectNulls />}
           </ComposedChart>
         </ResponsiveContainer>
       </div>

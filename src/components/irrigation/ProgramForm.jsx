@@ -7,6 +7,7 @@ import { turnMembers, wellProgramName, businessDay } from '@/services/irrigation
 import { densityOf } from '@/lib/farmCalculations';
 import { es } from 'date-fns/locale';
 import { durationMinutes, programOverlaps } from '@/services/irrigation/programTiming';
+import { useIsMobile } from '@/hooks/use-mobile';
 
 const STATUSES=['Programado','Activo','Pausado','Finalizado'];
 const isoDate=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
@@ -16,6 +17,7 @@ const toMin=t=>{const [h,m]=t.split(':').map(Number);return h*60+m;};
 const endDefault=d=>{if(!d?.start_time||d?.duration_min==null)return '';const e=(toMin(d.start_time)+Number(d.duration_min))%1440;return `${String(Math.floor(e/60)).padStart(2,'0')}:${String(e%60).padStart(2,'0')}`;};
 
 export default function ProgramForm({lots,designs=[],programs=[],devices=[],edit,onSaved,onCancel}){
+  const mobile=useIsMobile();
   const [form,setForm]=useState(edit?{
     date:toDate(edit.date),start_time:edit.start_time||'06:00',end_time:endDefault(edit),end_date:businessDay(Date.parse(`${edit.date}T${edit.start_time || '06:00'}-03:00`)+Number(edit.duration_min || 0)*60000),well:edit.well||'',turno:edit.turno||'',status:edit.status||'Programado',notes:edit.notes||''
   }:blank());
@@ -106,7 +108,9 @@ export default function ProgramForm({lots,designs=[],programs=[],devices=[],edit
         )}
         <div className="grid gap-1.5">
           <label className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Fecha de riego</label>
+          {mobile?<input type="date" aria-label="Fecha de riego" value={form.date?isoDate(form.date):''} onChange={e=>set('date',toDate(e.target.value))} required className="rounded-lg border bg-white p-3 w-full"/>:(
           <Calendar mode="single" selected={form.date} onSelect={d=>setForm(f=>({...f,date:d,end_date:d?isoDate(d):''}))} locale={es} className="justify-self-start rounded-lg border border-slate-200 p-2 text-xs"/>
+          )}
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">{field('start_time','Hora inicio','time')}{field('end_time','Hora fin','time')}</div>
         {field('end_date','Fecha fin (para riegos de varios días)','date')}

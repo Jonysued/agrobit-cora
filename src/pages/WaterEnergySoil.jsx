@@ -1,9 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useAuth } from '@/lib/AuthContext';
+import { sensorService } from '@/services/waterEnergy/sensorService';
+import React, { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ChevronRight, Gauge } from 'lucide-react';
 import ModuleHeader from '@/components/waterEnergy/ModuleHeader';
 import LoadingState from '@/components/LoadingState';
 import { soilWaterService, CONFIG_LABELS } from '@/services/waterEnergy';
+import { useIsMobile } from '@/hooks/use-mobile';
+import { MobileRow } from '@/components/mobile/MobileUI';
 
 // SENSORES — pantalla principal: una sonda por tarjeta,
 // solo información de monitoreo del perfil de suelo.
@@ -23,22 +28,33 @@ const rel = ts => {
 const missingLabels = row => (row.missing_configuration || []).map(k => CONFIG_LABELS[k] || k).join(', ');
 
 export default function WaterEnergySoil({ embedded = false }) {
+  const mobile = useIsMobile();
   const nav = useNavigate();
-  const [rows, setRows] = useState(null);
-  const [err, setErr] = useState(false);
+  const { user } = useAuth();
+  const client = useQueryClient();
+  const catalog = useQuery({
+    queryKey: ['sensor-catalog', user?.id, user?.role], enabled: mobile && !!user,
+    queryFn: () => sensorService.getProbes(), staleTime: 60000, refetchInterval: 60000,
+  });
+  const summaries = useQuery({
+    queryKey: ['sensor-summaries', user?.id, user?.role], enabled: !mobile && !!user,
+    queryFn: () => soilWaterService.getProbeSummaries(), staleTime: 60000, refetchInterval: 60000,
+  });
   useEffect(() => {
-    let cancelled = false, pending = false;
-    const refresh = async () => {
-      if (pending) return;
-      pending = true;
-      try { const next = await soilWaterService.getProbeSummaries(); if (!cancelled) { setRows(next); setErr(false); } }
-      catch { if (!cancelled) setErr(true); }
-      finally { pending = false; }
+    const refresh = () => {
+      void client.invalidateQueries({ queryKey: ['sensor-catalog', user?.id, user?.role] });
+      void client.invalidateQueries({ queryKey: ['sensor-summaries', user?.id, user?.role] });
     };
-    void refresh(); const timer = setInterval(refresh, 60000);
-    return () => { cancelled = true; clearInterval(timer); };
-  }, []);
-  if (!rows) return err ? <div className="p-6 text-sm text-slate-500">No se pudo cargar los sensores.</div> : <LoadingState />;
+    window.addEventListener('lucient:data-mutated', refresh);
+    return () => window.removeEventListener('lucient:data-mutated', refresh);
+  }, [client, user?.id, user?.role]);
+  const query = mobile ? catalog : summaries;
+  const rows = mobile ? catalog.data?.filter(p => p.active !== false).map(probe => ({
+    probe, lastReadingAt: probe.last_reading_at, connectionStatus: probe.connection_status,
+  })) : summaries.data;
+  const err = query.isError;
+  if (!rows) return err ? <div className="p-6 text-sm text-slate-500">No se pudieron cargar los sensores. <button onClick={()=>query.refetch()}>Reintentar</button></div> : <LoadingState />;
+  if (mobile) return <><p className="mobile-subtitle">Última señal y estado de conexión.</p>{err&&<p className="mobile-note" role="alert">No se pudo actualizar. Se conservan las últimas lecturas descargadas.</p>}<div className="mobile-card mobile-menu">{rows.map(r=><MobileRow key={r.probe.id} icon={Gauge} title={r.probe.name} to={`/riego?tab=sensores&sonda=${encodeURIComponent(r.probe.id)}`} detail={`${r.lastReadingAt?rel(r.lastReadingAt):'Sin lectura'} · ${r.connectionStatus==='disconnected'||r.connectionStatus==='error'?'Revisar conexión':r.lastReadingAt?'Ver perfil medido':'Sin señal registrada'}`} />)}{!rows.length&&<p className="mobile-muted py-4">Todavía no hay sondas configuradas.</p>}</div><MobileRow to="/clima" icon={Gauge} title="Estación meteorológica" detail="Temperatura, lluvia y ET0"/></>;
   return (
     <div className={embedded ? "space-y-5" : "mx-auto max-w-[1600px] space-y-5 p-4 md:p-6"}>
       {!embedded && <ModuleHeader />}

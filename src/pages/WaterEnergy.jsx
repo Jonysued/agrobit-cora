@@ -1,4 +1,6 @@
 import InitialMoistureNotice from '@/components/waterEnergy/InitialMoistureNotice';
+import { useIsMobile } from '@/hooks/use-mobile';
+import { useMobileFarm } from '@/components/mobile/MobileUI';
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import ModuleHeader from '@/components/waterEnergy/ModuleHeader';
@@ -13,6 +15,7 @@ const OVERVIEW_REFRESH_MS = 2 * 60_000;
 const PROBE_REFRESH_MS = 5 * 60_000;
 
 export default function WaterEnergy({ embedded = false }) {
+  const mobile = useIsMobile(), mobileFarm = useMobileFarm();
   const navigate = useNavigate();
   const [snapshot, setSnapshot] = useState(() => waterForecastService.peekFarmOverview());
   const [error, setError] = useState(null);
@@ -72,6 +75,7 @@ export default function WaterEnergy({ embedded = false }) {
       window.removeEventListener('lucient:data-mutated', refresh);
     };
   }, []);
+  if (!snapshot && mobile) return error ? <p className="mobile-note" role="alert">{error}</p> : <LoadingState/>;
   if (!snapshot) return (
     <div className={embedded ? "space-y-5" : "mx-auto max-w-[1600px] space-y-5 p-4 md:p-6"}>
       {!embedded && <ModuleHeader />}
@@ -90,8 +94,8 @@ export default function WaterEnergy({ embedded = false }) {
   // La finca seleccionada en el selector meteorológico define los
   // lotes de la tabla Y las métricas: TODOS los lotes de esa finca
   // (con o sin perfil). Sin finca seleccionada, totales generales.
-  const farm = farms.find(f => f.id === farmId);
-  const farmRows = farm ? rows.filter(r => r.lot.farm === farm.name) : [];
+  const farm = mobile ? farms.find(f => f.name === mobileFarm.farm) : farms.find(f => f.id === farmId);
+  const farmRows = farm ? rows.filter(r => r.lot.farm === farm.name) : mobile ? rows : [];
   const withState = farmRows.filter(r => r.forecast_status === 'ok');
   const pcts = withState.map(r => r.state?.available_water_percent).filter(v => v != null);
   const projectionWindow = energyService.projectionWindow();
@@ -111,6 +115,7 @@ export default function WaterEnergy({ embedded = false }) {
   // sensor, independiente de la finca seleccionada (una sonda sin lote
   // vinculado o de otra finca también se muestra).
   const farmProbes = probes;
+  if (mobile) return <div className="mt-4"><InitialMoistureNotice/>{error && <p className="mobile-note" role="alert">No se pudieron actualizar los datos. Se muestran los últimos valores calculados.</p>}<LotForecastTable rows={farmRows} onOpen={id=>navigate(`/water-energy/lote/${id}`)}/><details className="mobile-detail-toggle"><summary>Resumen e indicadores</summary><p className="mobile-muted">{shown.monitored} de {shown.lots} lotes con balance · {shown.unprofiled} sin perfil de suelo.</p><p className="mobile-muted">Suma media: {shown.avgStoredMm ?? '—'} mm · lámina requerida: {shown.volumeM3.toLocaleString('es-AR')} m³.</p></details></div>;
   return (
     <div className={embedded ? "space-y-5" : "mx-auto max-w-[1600px] space-y-5 p-4 md:p-6"}>
       {!embedded && <ModuleHeader />}

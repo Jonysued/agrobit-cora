@@ -5,8 +5,9 @@ import { densityOf } from '@/lib/farmCalculations';
 import { kcService } from './kcService';
 import { soilWaterService, computeProfileConfig, fullProfileDepthCm, DEFAULT_FULL_PROFILE_DEPTH_CM } from './soilWaterService';
 import { soilBehaviorService } from './soilBehaviorService';
-import { selectGaritaStation, aggregateGaritaObservations } from './garitaWeather';
-import { drydownFactor, afterRiseFactor, forecastDrydownFactor, probeProfileLoss } from './soilResponse';
+import { selectGaritaStation, aggregateGaritaObservations, observationsThroughStationReading } from './garitaWeather';
+import { advanceLotCycle, lotCycleLoss } from './soilResponse';
+import { reconstructProfile } from './engine/profileTimeline';
 
 // ============================================================
 // lotWaterStateService — ESTADO HÍDRICO CALCULADO DE CADA LOTE.
@@ -105,7 +106,7 @@ async function loadContext(lots) {
   const observations = garita
     ? await backend.entities.WeatherObservation.filter({ weather_station_id: garita.id }, '-timestamp', 2000)
     : [];
-  const observed = aggregateGaritaObservations(observations);
+  const observed = aggregateGaritaObservations(observationsThroughStationReading(garita, observations));
   const [observedIrrigation, devices] = await Promise.all([monitoringService.observed(lots, designs), monitoringService.devices()]);
   programs = assignedPrograms(programs, devices);
   return { profiles, models, states, configs, garita, observed, programs, designs, allLots, referenceKcCache: new Map(), observedIrrigation };
@@ -200,69 +201,47 @@ async function computeLot(lot, ctx, withHistory) {
   const actualSinceAnchor = await monitoringService.observed([lot], ctx.designs, anchor.from ?? Date.parse(`${anchor.date}T00:00:00-03:00`));
   const executed = new Map([...(actualSinceAnchor.byLot.get(lot.id) || [])].map(([date, event]) => [date, event.mm ?? 0]));
   const obs = ctx.observed;
-  const irrigationEvents = [];
-  const rainEvents = [];
+  const asOf = actualSinceAnchor.asOf;
+  const from = Math.max(anchor.from ?? Date.parse(`${anchor.date}T00:00:00-03:00`),
+    Date.parse(`${startDay}T00:00:00-03:00`));
+  const rainfall = (obs.rainEntries || []).filter(e => e.time > from && e.time <= asOf);
+  const rainByDate = new Map();
+  for (const event of rainfall) rainByDate.set(event.day, (rainByDate.get(event.day) || 0) + event.mm);
+  const irrigationEvents = [...executed].filter(([, mm]) => mm > 0)
+    .map(([date, mm]) => ({ date, mm: round1(mm * efficiency) }));
+  const rainEvents = [...rainByDate].map(([date, mm]) => ({date, mm: round1(mm), effective_mm: round1(mm * EFFECTIVE_RAIN_FACTOR)}));
   let estimatedEtoDays = 0;
   let missingRainDays = 0;
-  let water = anchor.useful;
-  let previousStepHadRecharge = false;
-  // REGLA DEL GRÁFICO: la curva sube DESPUÉS del riego o la lluvia,
-  // nunca antes. El punto de cada día refleja la demanda (ETc) de ESE
-  // día, pero el agua (riego o lluvia) del día X recién entra al
-  // perfil en el punto del día X+1 (el agua caída durante el día X
-  // está en el suelo a partir del día siguiente).
-  const history = [{ date: startDay, mm: water }];
-  let prev = startDay;
-  let d = dayAfter(startDay, 1);
-  while (d <= end) {
-    const irrPrev = round1((executed.get(prev) || 0) * efficiency);
-    const grossRain = obs?.byDay.get(prev)?.rain ?? 0;
-    if (!obs.byDay.has(prev)) missingRainDays++;
-    const rain = round1(grossRain * EFFECTIVE_RAIN_FACTOR);
-    // Días sin lectura: promedio de Garita (estimado). Sin dato de
-    // Garita no se introduce una ET0 inventada ni de otra estación.
-    const eto = obs.byDay.get(d)?.eto ?? obs.meanEto;
-    if (obs.byDay.get(d)?.eto == null) estimatedEtoDays++;
-    // Kc propio del lote para ese día: cultivo + edad + fenología.
-    const kc = kcService.kcForLotDate(lot, d, profile);
-    const lastProbeDay = model?.calibration_diagnostics?.last_probe_day;
-    const missingProbeDays = lastProbeDay && d > lastProbeDay
-      ? Math.round((Date.parse(`${d}T12:00:00Z`) - Date.parse(`${lastProbeDay}T12:00:00Z`)) / 86400000) : 0;
-    const continuedFactor = missingProbeDays > 0 && missingProbeDays <= 2
-      ? forecastDrydownFactor(model, 0, null, prev) : null;
-    const learnedLoss = eto != null
-      ? probeProfileLoss(model, { date: d, eto, kc, referenceKc: referenceKc(ctx, model, d),
-        lotTaw: taw, meanEto: obs.meanEto, forecastFactor: continuedFactor }) : null;
-    const etc = learnedLoss ?? (kc != null && eto != null
-      ? round1(eto * kc * etcCorrectionFactor * drydownFactor(model, d)
-        * (previousStepHadRecharge ? afterRiseFactor(model) : 1)) : 0);
-    let next = water + irrPrev + rain - etc;
-    if (taw != null && next > taw) next = taw; // excedente = drenaje
-    if (next < 0) next = 0; // nunca baja del punto de marchitez
-    water = round1(next);
-    previousStepHadRecharge = irrPrev > 0 || rain > 0;
-    if (irrPrev > 0) irrigationEvents.push({ date: prev, mm: irrPrev });
-    if (grossRain > 0) rainEvents.push({ date: prev, mm: grossRain, effective_mm: rain });
-    history.push({ date: d, mm: water });
-    prev = d;
-    d = dayAfter(d, 1);
+  let lotCycle = { phase: null, rechargeMm: 0 };
+  const dailyLoss = new Map();
+  // The observed rain/irrigation enters at its timestamp, once. The daily
+  // loss rate drives the same timeline used for both the chart and 24 h.
+  for (let day = startDay; day <= end; day = dayAfter(day, 1)) {
+    const recharge = (executed.get(day) || 0) * efficiency
+      + (rainByDate.get(day) || 0) * EFFECTIVE_RAIN_FACTOR;
+    lotCycle = advanceLotCycle(lotCycle, recharge);
+    if (!obs.byDay.has(day)) missingRainDays++;
+    let eto = obs.byDay.get(day)?.eto ?? obs.meanEto;
+    if (obs.byDay.get(day)?.eto == null) estimatedEtoDays++;
+    // Today's counter is incomplete. Use an observed daily reference rate
+    // and account only for elapsed time; never subtract a whole future day.
+    if (day === end && obs.meanEto != null) eto = Math.max(eto ?? 0, obs.meanEto);
+    const kc = kcService.kcForLotDate(lot, day, profile);
+    const learned = eto != null ? lotCycleLoss(model, { date: day, eto,
+      meanEto: obs.meanEto, cycle: lotCycle,
+      // A completed historical day may use its actual observed close.
+      // Today's open day must still use only previously confirmed evidence.
+      learningThrough: day < end ? day : dayAfter(day, -1) }) : null;
+    dailyLoss.set(day, learned ?? (kc != null && eto != null ? round1(eto * kc * etcCorrectionFactor) : 0));
   }
-  // Punto de HOY = estado AHORA: el riego registrado HOY y la lluvia
-  // observada HOY ya están en el suelo, así que SÍ se incluyen en el
-  // punto de hoy (su subida en el histórico recién se dibuja mañana).
-  // Cubre también el ancla de HOY: el valor ingresado capturó el
-  // estado al inicializarse y un riego o lluvia más tarde en el día
-  // no estaba incluido.
-  const irrToday = round1((executed.get(end) || 0) * efficiency);
-  const grossRainToday = round1(obs?.byDay.get(end)?.rain ?? 0);
-  const rainToday = round1(grossRainToday * EFFECTIVE_RAIN_FACTOR);
-  if (irrToday > 0 || rainToday > 0) {
-    water = round1(Math.min(taw ?? Infinity, water + irrToday + rainToday));
-    history[history.length - 1] = { date: end, mm: water };
-    if (irrToday > 0) irrigationEvents.push({ date: end, mm: irrToday });
-    if (grossRainToday > 0) rainEvents.push({ date: end, mm: grossRainToday, effective_mm: rainToday });
-    previousStepHadRecharge = true;
-  }
+  const deliveries = (actualSinceAnchor.deliveries || []).filter(d => d.lotId === lot.id)
+    .map(d => ({ ...d, mmPerHour: d.mmPerHour * efficiency }));
+  const timeline = reconstructProfile({ start: from, end: asOf, initialMm: anchor.useful,
+    capacityMm: taw, dailyLoss, deliveries,
+    rain: rainfall.map(e => ({ ...e, mm: e.mm * EFFECTIVE_RAIN_FACTOR })) });
+  const water = timeline?.currentMm ?? anchor.useful;
+  const history = timeline?.history ?? [{ date: startDay, mm: anchor.useful }];
+  const previousStepHadRecharge = lotCycle.phase === 0;
 
   // ---- Sin retro-proyección ----
   // La curva calculada ARRANCA en la fecha de inicialización del
@@ -286,25 +265,21 @@ async function computeLot(lot, ctx, withHistory) {
   const scheduledEvents = [...scheduledAgg.entries()]
     .map(([date, mm]) => ({ date, mm }))
     .sort((a, b) => a.date.localeCompare(b.date));
-  // Movimiento de las últimas 24 h: variación del agua del perfil
-  // entre el punto de AYER y el de HOY (misma variación en escala de
-  // agua útil y de Suma de perfil — difieren en la constante de
-  // marchitez).
-  const yesterdayPoint = history.length >= 2 ? history[history.length - 2] : null;
-  const daily_change_mm = yesterdayPoint != null ? round1(water - yesterdayPoint.mm) : null;
+  const daily_change_mm = timeline?.change24h ?? null;
   return {
     lot, profile, config, model,
     efficiency,
-    as_of: ctx.observedIrrigation.asOf,
+    as_of: asOf,
     etc_correction_factor: etcCorrectionFactor,
-    soil_response_factor: drydownFactor(model),
-    post_rise_factor: afterRiseFactor(model),
+    soil_response_factor: 1,
+    post_rise_factor: 1,
     reference_kc_by_date: Object.fromEntries(Array.from({ length: 15 }, (_, i) => {
       const day = dayAfter(end, i + 1);
       return [day, referenceKc(ctx, model, day)];
     })),
     garita_mean_eto: obs.meanEto,
     recent_recharge: previousStepHadRecharge,
+    lot_response_cycle: lotCycle,
     daily_change_mm,
     currentUsefulMm: water,
     currentStoredMm: round1(wilting + water),
@@ -320,12 +295,17 @@ async function computeLot(lot, ctx, withHistory) {
       observed_weather_source: ctx.garita ? 'Garita' : 'sin_estacion_garita',
       estimated_eto_days: estimatedEtoDays,
       missing_rain_days: missingRainDays,
+      daily_change_source: 'calculated_rolling_24h',
+      daily_loss_mm: Object.fromEntries(dailyLoss),
+      loss_distribution: timeline?.lossDistribution,
       model_status: model?.calibration_status || 'sin_modelo',
       recharge_efficiency_learned: model?.recharge_efficiency != null,
       etc_correction_learned: model?.etc_correction_factor != null,
       probe_capacity_scaled: model?.calibration_diagnostics?.reference_taw_mm > 0,
       probe_transfer_last_clean_day: model?.calibration_diagnostics?.transfer_dynamics?.last_clean_day || null,
-      probe_dynamics_learned: model?.calibration_diagnostics?.transfer_dynamics?.clean_sample_count > 0,
+      probe_dynamics_learned: model?.calibration_diagnostics?.transfer_dynamics?.revision===2
+        ? model.calibration_diagnostics.transfer_dynamics.forecast_usable
+        : model?.calibration_diagnostics?.transfer_dynamics?.clean_sample_count > 0,
     },
     // Punto de partida de la curva (fecha + valor en escala de Suma de
     // perfil): el gráfico encuadra su ventana y marca este punto para

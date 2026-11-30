@@ -1,11 +1,15 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useAuth } from '@/lib/AuthContext';
 import InitialMoistureNotice from '@/components/waterEnergy/InitialMoistureNotice';
 import { monitoringService } from '@/services/irrigation/monitoringService';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import { backend } from '@/api/backendClient';
 import ModuleHeader from '@/components/waterEnergy/ModuleHeader';
 import MetricCard from '@/components/MetricCard';
 import LoadingState from '@/components/LoadingState';
 import { waterForecastService, energyService } from '@/services/waterEnergy';
+import { useIsMobile } from '@/hooks/use-mobile';
+import MobileEnergy from '@/components/mobile/MobileEnergy';
 
 const formatNumber = value => value == null ? 'Sin datos suficientes' : value.toLocaleString('es-AR', { maximumFractionDigits: 1 });
 const formatHours = hours => hours == null ? 'Pendiente' : `${formatNumber(hours)} h`;
@@ -13,35 +17,35 @@ const formatKwh = value => value == null ? '—' : `${formatNumber(value)} kWh`;
 const formatCost = value => value == null ? '—' : `$ ${value.toLocaleString('es-AR', { maximumFractionDigits: 0 })}`;
 
 export default function WaterEnergyEnergy() {
-  const [data, setData] = useState(null);
-  const [error, setError] = useState(null);
-  const [reloadKey, setReloadKey] = useState(0);
-  useEffect(() => {
-    const change = () => setReloadKey(k => k + 1);
-    const stop = monitoringService.subscribe(change);
-    const unsubscribe = backend.entities.IrrigationProgram.subscribe(change);
-    window.addEventListener('lucient:data-mutated', change);
-    const timer = setInterval(change, 60000);
-    return () => { stop(); unsubscribe(); clearInterval(timer); window.removeEventListener('lucient:data-mutated', change); };
-  }, []);
-  useEffect(() => {
-    let cancelled = false;
-    setError(null);
-    (async () => {
+  const mobile = useIsMobile();
+  const { user } = useAuth();
+  const client = useQueryClient();
+  const key = ['energy-overview', user?.id, user?.role];
+  const query = useQuery({
+    queryKey: key, enabled: !!user, staleTime: 60000, refetchInterval: 60000,
+    queryFn: async () => {
       const [overview, pumps, programs] = await Promise.all([
-        waterForecastService.getFarmOverview({ force: true }), energyService.getPumps(), backend.entities.IrrigationProgram.list(),
+        waterForecastService.getFarmOverview(), energyService.getPumps(), backend.entities.IrrigationProgram.list(),
       ]);
       const window = energyService.projectionWindow();
       const scheduled = energyService.getScheduledOverview(programs, pumps, overview.rows, overview.tariff, window);
       const recommended = energyService.getRecommendedOverview(overview.turns, window, overview.tariff, pumps);
       const observed = await monitoringService.observed(overview.rows.map(r => r.lot), []);
       const recorded = energyService.getRecordedOverview(observed, pumps, overview.tariff);
-      if (!cancelled) setData({ scheduled, recommended, recorded, pumps, turns: overview.turns });
-    })().catch(() => { if (!cancelled) setError(true); });
-    return () => { cancelled = true; };
-  }, [reloadKey]);
+      return { scheduled, recommended, recorded, pumps, turns: overview.turns };
+    },
+  });
+  useEffect(() => {
+    const change = () => client.invalidateQueries({ queryKey: ['energy-overview', user?.id, user?.role] });
+    const stop = monitoringService.subscribe(change);
+    const unsubscribe = backend.entities.IrrigationProgram.subscribe(change);
+    window.addEventListener('lucient:data-mutated', change);
+    return () => { stop(); unsubscribe(); window.removeEventListener('lucient:data-mutated', change); };
+  }, [client, user?.id, user?.role]);
+  const data = query.data, error = query.isError;
   if (!data) return error ? <div className="p-6 text-sm text-slate-500">No se pudo cargar la sección Energía.</div> : <LoadingState />;
   const { scheduled, recommended, recorded, pumps, turns } = data;
+  if (mobile) return <MobileEnergy data={data} error={error}/>;
   return (
     <div className="mx-auto max-w-[1400px] space-y-5 p-4 md:p-6">
       <ModuleHeader energy />

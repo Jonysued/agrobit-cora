@@ -108,6 +108,12 @@ export const monitoringService = {
     window.dispatchEvent(new Event('lucient:data-mutated'));
     return event;
   },
+  async remove(eventId, reason) {
+    if (!isOnline()) throw new Error('La eliminación del historial requiere conexión.');
+    if ((await pendingOperations()).length) throw new Error('Sincronizá los cambios pendientes antes de eliminar registros.');
+    unwrap(await supabase.rpc('delete_irrigation_action', { p_event_id: eventId, p_reason: reason }));
+    window.dispatchEvent(new Event('lucient:data-mutated'));
+  },
   subscribe(onChange) {
     const channel = supabase.channel(`irrigation-monitor-${crypto.randomUUID()}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'irrigation_devices' }, onChange)

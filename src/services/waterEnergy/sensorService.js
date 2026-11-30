@@ -1,4 +1,6 @@
-import { backend } from '@/api/backendClient';
+import { backend, supabase } from '@/api/backendClient';
+import { snapshot, pendingOperations, overlay } from '@/lib/offline';
+import { unpackProbeHistory } from './probeHistory';
 
 // ============================================================
 // sensorService — lectura de sondas y series temporales.
@@ -51,7 +53,7 @@ export const sensorService = {
   // ---- Lecturas de una sonda dentro de un rango (ascendentes) ----
   // El rango de fechas se filtra en el SERVIDOR ($gte/$lte) para no
   // traer todo el histórico cuando crece (sondas con miles de filas).
-  async getProbeReadings(probeId, from, to) {
+  async getProbeReadings(probeId, from, to, { rolling = false } = {}) {
     const query = { probe_id: probeId };
     if (from || to) {
       query.timestamp = {};
@@ -62,13 +64,31 @@ export const sensorService = {
     // cada instante de la sonda contiene muchos canales. Recorrer todas
     // las páginas con orden estable para que 30/60/90 días no se reduzcan
     // silenciosamente a las últimas horas.
-    const pageSize = 1000;
-    const rows = [];
-    for (let offset = 0; ; offset += pageSize) {
-      const page = await backend.entities.SensorReading.filter(query, '-timestamp,-id', pageSize, offset);
-      rows.push(...page);
-      if (page.length < pageSize) break;
-    }
+    // Download pages first, then persist the complete range once. Rewriting
+    // the accumulated IndexedDB history for every page makes large probes
+    // progressively slower and races concurrent page merges.
+    const days = Math.ceil((new Date(to).getTime() - new Date(from).getTime()) / DAY_MS);
+    let rows;
+    if (from && to && days > 0 && days <= 95) {
+      try {
+        const windowKey = rolling ? days : `${new Date(from).toISOString()}:${new Date(to).toISOString()}`;
+        const packed = await snapshot(`probe-history-v1:${probeId}:${windowKey}`, async () => {
+          const { data, error } = await supabase.rpc('probe_readings_range', {
+            p_probe_id: probeId, p_from: new Date(from).toISOString(), p_to: new Date(to).toISOString(),
+          });
+          if (error) throw Object.assign(new Error(error.message), { code: error.code });
+          return data;
+        });
+        const start = new Date(from).getTime(), end = new Date(to).getTime();
+        rows = overlay(unpackProbeHistory(packed, probeId), await pendingOperations(), 'sensor_readings')
+          .filter(row => row.probe_id === probeId && Date.parse(row.timestamp) >= start && Date.parse(row.timestamp) <= end);
+      } catch (error) {
+        // Compatibilidad con cachés descargadas antes de esta actualización
+        // y con servidores que todavía no recibieron la migración.
+        if (!['PGRST202', '42883', 'OFFLINE_CACHE_MISS'].includes(error.code)) throw error;
+        rows = await backend.entities.SensorReading.filterAll(query, '-timestamp,-id');
+      }
+    } else rows = await backend.entities.SensorReading.filterAll(query, '-timestamp,-id');
     return rows.sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp) || a.id.localeCompare(b.id));
   },
 

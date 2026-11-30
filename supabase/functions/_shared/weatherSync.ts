@@ -1,3 +1,4 @@
+import { normalizedRainObservations } from '../../../src/services/waterEnergy/garitaWeather.js';
 import { fetchStationObservation } from './weatherAdapters.ts';
 
 export const WEATHER_DELAYED_MS = 2 * 3600000;
@@ -53,10 +54,47 @@ export async function syncWeatherStation(client, station) {
       seenDayTs.add(time);
       return true;
     });
-    const storedToday = sameDay.reduce((sum, row) => sum + (row.rainfall_mm || 0), 0);
-    const rainfall_mm = obs.rainfall_daily_mm != null
-      ? Math.round(Math.max(0, obs.rainfall_daily_mm - storedToday) * 10) / 10
-      : null;
+    const storedToday = normalizedRainObservations(recents)
+      .filter(row => row.day === dayKey).reduce((sum, row) => sum + row.mm, 0);
+    const clock = new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Argentina/Buenos_Aires',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(obs.timestamp));
+    const dayBoundary = station.provider === 'davis' && clock >= '00:00' && clock < '00:15';
+    const previousDay = localDay(Date.parse(obs.timestamp) - 86400000);
+    const previousSeen = new Set();
+    const previousRawRain = recents.filter(row => localDay(row.timestamp) === previousDay
+      && row.quality_status !== 'day_boundary_increment').reduce((sum, row) => {
+        if (previousSeen.has(row.timestamp)) return sum;
+        previousSeen.add(row.timestamp);
+        return sum + (row.rainfall_mm || 0);
+      }, 0);
+    const priorCounter = recents.filter(row => row.source === station.provider
+      && Number.isFinite(row.rainfall_counter_mm) && row.quality_status !== 'duplicate_daily_counter'
+      && Date.parse(row.timestamp) < Date.parse(obs.timestamp))
+      .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))[0];
+    const legacyCarry = sameDay.filter(row => row.source === 'davis'
+      && row.quality_status !== 'day_boundary_increment'
+      && row.quality_status !== 'duplicate_daily_counter'
+      && new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Argentina/Buenos_Aires',
+        hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(row.timestamp)) < '00:15')
+      .reduce((maximum, row) => Math.max(maximum, row.rainfall_mm || 0), 0);
+    const counter = obs.rainfall_daily_mm;
+    const priorDay = priorCounter ? localDay(priorCounter.timestamp) : null;
+    const boundaryCarry = dayBoundary && counter != null && counter >= (priorCounter?.rainfall_counter_mm ?? previousRawRain);
+    let rainDelta = null;
+    if (counter != null) {
+      if (priorCounter) {
+        // A lower daily counter confirms its reset; equal counters add no rain.
+        rainDelta = (priorDay !== dayKey && !dayBoundary) || counter < priorCounter.rainfall_counter_mm
+          ? counter : Math.max(0, counter - priorCounter.rainfall_counter_mm);
+      } else if (dayBoundary) {
+        rainDelta = boundaryCarry ? counter - previousRawRain : counter;
+      } else {
+        // Bootstrap old records without mistaking their midnight carry for a
+        // new rain event. Once stored, the original provider counter drives deltas.
+        rainDelta = Math.max(0, counter - (counter >= legacyCarry ? legacyCarry : 0) - storedToday);
+      }
+    }
+    const rainfall_mm = rainDelta == null ? null : Math.round(rainDelta * 10) / 10;
     normalizedObservation = { ...obs, rainfall_mm };
     const storedTodayEto = sameDay.reduce((sum, row) => sum + (row.eto_mm || 0), 0);
     const eto_mm = obs.et_day_mm != null
@@ -68,6 +106,7 @@ export async function syncWeatherStation(client, station) {
       temperature_c: obs.temperature_c,
       relative_humidity_percent: obs.relative_humidity_percent,
       rainfall_mm,
+      rainfall_counter_mm: counter ?? null,
       wind_speed_kmh: obs.wind_speed_kmh,
       wind_gust_kmh: obs.wind_gust_kmh,
       wind_direction_deg: obs.wind_direction_deg,
@@ -76,7 +115,7 @@ export async function syncWeatherStation(client, station) {
       eto_mm,
       et_day_mm: obs.et_day_mm ?? null,
       source: station.provider,
-      quality_status: status === 'connected' ? 'ok' : 'stale',
+      quality_status: boundaryCarry ? 'day_boundary_increment' : status === 'connected' ? 'ok' : 'stale',
     };
     await client.entities.WeatherObservation.bulkCreate(
       farmIds.map(farm_id => ({ ...payload, farm_id })),

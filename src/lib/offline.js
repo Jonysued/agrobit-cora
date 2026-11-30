@@ -77,7 +77,19 @@ export function overlay(rows, operations, table) {
   }
   return [...result.values()];
 }
+// Share identical in-flight reads across Dashboard, farm data and analysis.
+// Identity and full query options prevent cross-account or cross-page reuse.
+const entityReads = new Map();
 export async function entityRead(table, key, load, criteria = {}, sort = '', limit = 1000, offset = 0, paged = false) {
+  const requestKey = JSON.stringify([scope(), table, key, criteria, sort, limit, offset, paged]);
+  if (!entityReads.has(requestKey)) {
+    const request = readEntity(table, key, load, criteria, sort, limit, offset, paged)
+      .finally(() => entityReads.delete(requestKey));
+    entityReads.set(requestKey, request);
+  }
+  return entityReads.get(requestKey);
+}
+async function readEntity(table, key, load, criteria = {}, sort = '', limit = 1000, offset = 0, paged = false) {
   const identity = scope();
   let rows, fresh = false;
   try { rows = await snapshot(`entity:${table}:${key}`, async () => { const data = await load(); fresh = true; return data; }); }

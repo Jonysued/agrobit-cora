@@ -3,7 +3,7 @@
 // No presupone dónde está instalada: el vínculo ya está en soil_profiles.
 import { serviceClient } from './backend.ts';
 import { probeProfileSnapshots, estimateProbeDynamics } from './soilCalibrationMath.js';
-import { aggregateGaritaObservations } from '../../../src/services/waterEnergy/garitaWeather.js';
+import { aggregateGaritaObservations, observationsThroughStationReading } from '../../../src/services/waterEnergy/garitaWeather.js';
 
 import { closedProbeDays, estimateTransferDynamics } from '../../../src/services/waterEnergy/probeTransfer.js';
 
@@ -27,7 +27,7 @@ export async function calibrateAllSoilModels() {
     { data: stations, error: stationError }, { data: points, error: pointError }] = await Promise.all([
     serviceClient.from('soil_probes').select('*').eq('provider', 'sentek').eq('active', true),
     serviceClient.from('soil_behavior_models').select('*'),
-    serviceClient.from('weather_stations').select('id,name,active'),
+    serviceClient.from('weather_stations').select('id,name,active,provider,last_data_at'),
     serviceClient.from('soil_monitoring_points').select('id,lot_id'),
   ]);
   for (const error of [probeError, modelError, stationError]) {
@@ -35,9 +35,9 @@ export async function calibrateAllSoilModels() {
   }
   const garita = stations.find(station => station.name?.trim().toLowerCase() === 'garita' && station.active !== false);
   if (!garita) throw new Error('No se encontró la estación Garita activa.');
-  const observations = await pages('weather_observations', 'id,timestamp,rainfall_mm,eto_mm,et_day_mm',
+  const observations = await pages('weather_observations', 'id,timestamp,rainfall_mm,eto_mm,et_day_mm,source,quality_status',
     query => query.eq('weather_station_id', garita.id));
-  const weather = aggregateGaritaObservations(observations).byDay;
+  const weather = aggregateGaritaObservations(observationsThroughStationReading(garita, observations)).byDay;
   const models = [...currentModels];
   const results = [];
   for (const probe of probes) {
@@ -61,7 +61,7 @@ export async function calibrateAllSoilModels() {
         .select('id,probe_id,sensor_type,depth_cm').eq('probe_id', probe.id).eq('sensor_type', 'soil_moisture');
       if (channelError) throw new Error(channelError.message);
       const readings = await pages('sensor_readings', 'id,timestamp,probe_channel_id,value',
-        query => query.eq('probe_id', probe.id));
+        query => query.eq('probe_id', probe.id).in('probe_channel_id', channels.map(channel => channel.id)));
       const snapshots = probeProfileSnapshots(channels, readings);
       const byDay = new Map(snapshots.map(snapshot => [snapshot.day, snapshot]));
       const days = [...byDay.values()];

@@ -41,7 +41,7 @@ function notImplemented(label) {
 // interno unificado. Soporta los ISS de WeatherLink Live (temp/hum) y los
 // registros de consola Vantage (temp_out/hum_out). Devuelve null en toda
 // variable que la estación no entregue — nunca se inventan valores.
-function normalizeDavisCurrent(json) {
+export function normalizeDavisCurrent(json) {
   // Una estación Davis reporta varios sensores (ISS, barómetro, consola).
   // Cada variable se toma del PRIMER sensor que la entregue: nunca se
   // inventa, y null significa que esa estación no la reporta.
@@ -51,10 +51,16 @@ function normalizeDavisCurrent(json) {
       if (d && typeof d === "object") recs.push(d);
     }
   }
-  const tsSec = recs.reduce((m, d) => Math.max(m, d.ts || 0), json.generated_at || 0);
+  // generated_at is the API response time, not a sensor measurement.
+  // A health record must not refresh an older outdoor observation either.
+  const measurementFields = ['temp', 'temp_out', 'hum', 'hum_out', 'rainfall_daily_mm', 'rain_day_mm', 'rainfall_daily_in', 'rain_day_in'];
+  const tsSec = recs.filter(d => measurementFields.some(f => d[f] != null))
+    .reduce((m, d) => Number.isFinite(d.ts) ? Math.max(m, d.ts) : m, 0);
+  recs.sort((a, b) => (b.ts || 0) - (a.ts || 0));
   const r1 = n => Math.round(n * 10) / 10;
   const pick = (fields, map) => {
     for (const d of recs) {
+      if (!Number.isFinite(d.ts) || Math.abs(tsSec - d.ts) > 1800) continue;
       for (const f of fields) {
         if (d[f] != null) return map(d[f]);
       }

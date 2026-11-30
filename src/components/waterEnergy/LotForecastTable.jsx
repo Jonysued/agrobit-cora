@@ -1,4 +1,6 @@
 import React from 'react';
+import { useIsMobile } from '@/hooks/use-mobile';
+import { mobileNumber } from '@/components/mobile/MobileUI';
 
 // Tabla de forecast por lote — SUMA DE PERFIL (mm almacenados) de
 // cada lote (curva propia: riegos ejecutados/programados, clima y
@@ -24,6 +26,7 @@ const stateText = r => {
 };
 
 export default function LotForecastTable({ rows, onOpen }) {
+  const mobile = useIsMobile();
   if (!rows.length) {
     return (
       <section className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-400">
@@ -39,6 +42,7 @@ export default function LotForecastTable({ rows, onOpen }) {
     const wilting = r.state?.wilting_storage_mm ?? 0;
     return `${Math.round((wilting + p.available_water_mm) * 10) / 10} mm`;
   };
+  if (mobile) return <section className="mobile-card">{rows.map(r => <button key={r.lot.id} onClick={() => onOpen(r.lot.id)} className="block w-full border-b border-slate-100 py-4 text-left last:border-0"><div className="mobile-pair"><b>{r.lot.name}</b><span className={`mobile-badge ${r.state?.status === 'RECARGAR' ? 'warn' : ''}`}>{r.forecast_status !== 'ok' ? 'Revisar' : r.state?.status === 'RECARGAR' ? 'Bajo umbral' : 'Estable'}</span></div><p className="mobile-muted">{r.forecast_status === 'ok' ? `${mobileNumber(r.state.total_profile_water_mm)} mm estimados` : stateText(r)}</p>{r.forecast_status === 'ok' && <div className={`mobile-progress ${r.state?.status === 'RECARGAR' ? 'warn' : ''}`}><span style={{ width: `${Math.max(0, Math.min(100, r.state.available_water_percent || 0))}%` }} /></div>}</button>)}</section>;
   return (
     <section className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
       <table className="w-full min-w-[860px] text-sm">

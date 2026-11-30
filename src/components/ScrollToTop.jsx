@@ -26,7 +26,8 @@ export default function ScrollToTop() {
       return () => window.clearTimeout(timer);
     }
 
-    window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+    const scrollContainer = document.querySelector(".mobile-content, .lucient-shell > main");
+    (scrollContainer || window).scrollTo({ top: 0, left: 0, behavior: "auto" });
   }, [pathname, hash, navigationType]);
 
   return null;

@@ -1,3 +1,5 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useAuth } from '@/lib/AuthContext';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, CalendarDays, Droplets, Layers3, Sprout, Thermometer, Zap } from 'lucide-react';
@@ -5,6 +7,9 @@ import LoadingState from '@/components/LoadingState';
 import ProbeChartCard from '@/components/waterEnergy/soil/ProbeChartCard';
 import { EmptyChart, MoistureLines, PROBE_RANGES, WaterSumChart } from '@/components/waterEnergy/soil/ProbeCharts';
 import { soilWaterService, CONFIG_LABELS } from '@/services/waterEnergy';
+import { useIsMobile } from '@/hooks/use-mobile';
+import { MobilePage, mobileNumber } from '@/components/mobile/MobileUI';
+import { MobileDisclosure } from '@/components/mobile/MobileUI';
 
 const SOURCE_LABEL = { LIVE: 'Lectura remota', CSV: 'Importado CSV', MANUAL: 'Manual', DEMO: 'Demo' };
 const CHARTS = [
@@ -44,6 +49,7 @@ function Summary({ data }) {
 }
 
 function ChartContent({ id, data, range, compact }) {
+  if (data.history_days === 0) return <p role="status" className="p-4 text-sm text-slate-500">Cargando historial…</p>;
   const height = compact ? 230 : 520;
   const measurementChannels = data.measurement_channels || data.channels || [];
   const typed = type => measurementChannels.filter(channel => channel.sensor_type === type);
@@ -86,8 +92,7 @@ function ProbeDashboard({ data, openChart }) {
   );
 }
 
-function ProbeChartDetail({ data, chartId, setChartId }) {
-  const [range, setRange] = useState('30d');
+function ProbeChartDetail({ data, chartId, setChartId, range, setRange, loading }) {
   const selected = CHARTS.find(chart => chart.id === chartId) || CHARTS[0];
   const SelectedIcon = selected.icon;
   return (
@@ -118,28 +123,57 @@ function ProbeChartDetail({ data, chartId, setChartId }) {
           <SelectedIcon size={21} className="mt-0.5 text-emerald-800" />
           <div><h2 className="text-lg font-extrabold text-charcoal">{selected.title}</h2><p className="text-xs text-slate-500">{selected.subtitle}</p></div>
         </div>
-        <div className="min-h-[340px] overflow-hidden"><ChartContent id={chartId} data={data} range={range} compact={false} /></div>
+        <div className="min-h-[340px] overflow-hidden">{loading ? <LoadingState /> : <ChartContent id={chartId} data={data} range={range} compact={false} />}</div>
       </section>
     </div>
   );
 }
 
 export default function WaterEnergySoilPoint({ embedded = false, probeIdProp }) {
+  const mobile = useIsMobile();
   const { probeId: routeProbeId } = useParams();
   const probeId = probeIdProp || routeProbeId;
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const [data, setData] = useState(null);
-  const [err, setErr] = useState(false);
+  const { user } = useAuth();
+  const client = useQueryClient();
+  const [range, setRange] = useState('30d');
+  const historyDays = Math.max(32, (PROBE_RANGES.find(r => r[0] === range)?.[1] || 30) + 2);
   const chartId = searchParams.get('grafico');
+  const current = useQuery({
+    queryKey: ['sensor-current', user?.id, user?.role, probeId],
+    retry: false,
+    enabled: !!user && !!probeId, staleTime: 60000,
+    queryFn: async () => {
+      const result = await soilWaterService.getProbeAnalysis(probeId, { latestOnly: true });
+      if (!result) throw new Error('Sonda no encontrada');
+      return { ...result, history: [], history_days: 0 };
+    },
+  });
+  const query = useQuery({
+    queryKey: ['sensor-analysis', user?.id, user?.role, probeId, historyDays],
+    enabled: !!user && !!probeId, staleTime: 60000,
+    placeholderData: (previous, previousQuery) => previousQuery?.queryKey[1] === user?.id && previousQuery?.queryKey[2] === user?.role && previousQuery?.queryKey[3] === probeId ? previous : undefined,
+    queryFn: async () => {
+      const result = await soilWaterService.getProbeAnalysis(probeId, { days: historyDays });
+      if (!result) throw new Error('Sonda no encontrada');
+      return { ...result, history_days: historyDays };
+    },
+  });
   useEffect(() => {
-    setData(null); setErr(false);
-    soilWaterService.getProbeAnalysis(probeId).then(setData).catch(() => setErr(true));
-  }, [probeId]);
+    const refresh = () => {
+      void client.invalidateQueries({ queryKey: ['sensor-analysis', user?.id, user?.role, probeId] });
+      void client.invalidateQueries({ queryKey: ['sensor-current', user?.id, user?.role, probeId] });
+    };
+    window.addEventListener('lucient:data-mutated', refresh);
+    return () => window.removeEventListener('lucient:data-mutated', refresh);
+  }, [client, user?.id, user?.role, probeId]);
+  const data = query.data || current.data, err = query.isError && current.isError;
   const validChart = useMemo(() => CHARTS.some(chart => chart.id === chartId && (data?.configuration_status !== 'unlinked' || chart.id !== 'root')), [chartId, data]);
-  if (!data) return err ? <div className="p-6 text-sm text-slate-500">No se pudo cargar la sonda.</div> : <LoadingState />;
+  if (!data) return err ? <div className="p-6 text-sm text-slate-500">No se pudo cargar la sonda. <button onClick={()=>query.refetch()}>Reintentar</button></div> : <LoadingState />;
   const missingText = (data.missing_configuration || []).map(k => CONFIG_LABELS[k] || k).join(', ');
   const setChart = id => { const next = new URLSearchParams(searchParams); if (id) next.set("grafico", id); else next.delete("grafico"); setSearchParams(next); };
+  if (mobile) return <MobilePage title={`Sonda ${data.probe?.name||''}`} subtitle={`Última lectura: ${data.lastReadingAt?new Date(data.lastReadingAt).toLocaleString('es-AR',{timeZone:'America/Argentina/Buenos_Aires'}):'Sin lectura'}`} back={{to:'/riego?tab=sensores',label:'Sensores'}}>{query.isError&&<p role="alert" className="mobile-note">No se pudo cargar el historial. <button onClick={()=>query.refetch()}>Reintentar</button></p>}{data.missing?<p className="mobile-note">{data.missing}</p>:<><div className="mobile-card"><p className="mobile-kicker">Perfil medido</p><div className="mobile-value">{mobileNumber(data.total_profile_water_mm)} <small>mm</small></div><p className="mobile-muted">Variación 24 h: {mobileNumber(dayChange(data.history))} mm</p><ChartContent id="profile" data={data} range="30d" compact/></div>{data.configuration_status==='incomplete'&&<p className="mobile-note">Configuración incompleta: {missingText}.</p>}{data.coverage_status==='partial'&&<p className="mobile-note">Cobertura parcial: mide hasta {data.measured_profile_depth_cm} de los {data.root_zone_depth_cm} cm configurados.</p>}<MobileDisclosure title="Lecturas por profundidad"><ChartContent id="moisture" data={data} range="30d" compact/></MobileDisclosure><MobileDisclosure title="Otros gráficos"><ProbeDashboard data={data} openChart={setChart}/></MobileDisclosure>{validChart&&<ProbeChartDetail data={data} chartId={chartId} setChartId={setChart} range={range} setRange={setRange} loading={data.history_days < historyDays}/>}</>}</MobilePage>;
 
   return (
     <div className={embedded ? 'space-y-5' : `mx-auto space-y-5 p-4 md:p-6 ${validChart ? 'max-w-[1600px]' : 'max-w-[1500px]'}`} >
@@ -150,10 +184,11 @@ export default function WaterEnergySoilPoint({ embedded = false, probeIdProp }) 
           <div className="flex items-center gap-2">{data.probe?.connection_status === 'disconnected' && <span className="rounded-full bg-red-100 px-2.5 py-1 text-[10px] font-bold uppercase text-red-700">Desconectada</span>}<span className="rounded-full bg-emerald-50 px-2.5 py-1 text-[10px] font-bold uppercase text-emerald-800">{SOURCE_LABEL[data.source] || data.source}</span></div>
         </div>
       </div>
+      {query.isError && <p role="alert" className="rounded-xl bg-amber-50 p-3 text-sm">No se pudo cargar el historial. <button onClick={() => query.refetch()} className="underline">Reintentar</button></p>}
       {data.missing ? <div className="rounded-2xl border border-black/5 bg-white p-10 text-center shadow-sm"><p className="text-sm font-semibold text-charcoal">{data.missing}</p></div> : (
         <>
           {data.configuration_status === 'incomplete' && <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-800">Configuración incompleta: {missingText}. Completala en Configuración → Water & Energy.</div>}
-          {validChart ? <ProbeChartDetail data={data} chartId={chartId} setChartId={setChart} /> : <ProbeDashboard data={data} openChart={setChart} />}
+          {validChart ? <ProbeChartDetail data={data} chartId={chartId} setChartId={setChart} range={range} setRange={setRange} loading={data.history_days < historyDays} /> : <ProbeDashboard data={data} openChart={setChart} />}
           {data.coverage_status === 'partial' && <p className="text-xs font-semibold text-amber-700">Cobertura parcial: la sonda mide hasta {data.measured_profile_depth_cm} cm de los {data.root_zone_depth_cm} cm configurados.</p>}
         </>
       )}

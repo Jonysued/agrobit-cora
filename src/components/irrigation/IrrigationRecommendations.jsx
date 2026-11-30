@@ -4,17 +4,20 @@ import { useQuery } from '@tanstack/react-query';
 import { RefreshCw, Droplets } from 'lucide-react';
 import LoadingState from '@/components/LoadingState';
 import { waterForecastService } from '@/services/waterEnergy';
+import { useIsMobile } from '@/hooks/use-mobile';
+import { MobileAction, useMobileFarm } from '@/components/mobile/MobileUI';
 
 const number = value => value == null ? '—' : value.toLocaleString('es-AR', { maximumFractionDigits: 1 });
 const dateLabel = value => new Date(`${value}T12:00:00`).toLocaleDateString('es-AR', { day: 'numeric', month: 'short' });
 const wellName = well => /^\d+$/.test(well.name) ? `Pozo ${well.name}` : well.name;
 
 export default function IrrigationRecommendations() {
+  const mobile = useIsMobile(), mobileFarm = useMobileFarm();
   const [farm, setFarm] = useState(''), [well, setWell] = useState('');
   const query = useQuery({
     queryKey: ['irrigation-turn-recommendations'], staleTime: 60000,
     queryFn: async () => {
-      const overview = await waterForecastService.getFarmOverview({ force: true });
+      const overview = await waterForecastService.getFarmOverview();
       return { groups: overview.turns, updatedAt: new Date() };
     },
   });
@@ -23,7 +26,9 @@ export default function IrrigationRecommendations() {
   const groups = query.data?.groups || [];
   const farms = [...new Set(groups.map(g => g.well.farm))];
   const wells = [...new Map(groups.filter(g => !farm || g.well.farm === farm).map(g => [g.well.id, g.well])).values()];
-  const visible = groups.filter(g => (!farm || g.well.farm === farm) && (!well || g.well.id === well));
+  const chosenFarm = mobile ? mobileFarm.farm : farm;
+  const visible = groups.filter(g => (!chosenFarm || g.well.farm === chosenFarm) && (!well || g.well.id === well));
+  if (mobile) return <><InitialMoistureNotice/>{visible.map(g=><article key={g.id} className="mobile-card"><div className="mobile-pair"><b>{wellName(g.well)} · {g.turno||'Sin turno'}</b><span className={`mobile-badge ${g.recommendation?'warn':'neutral'}`}>{g.status}</span></div><p className="mobile-muted">{g.reference?.row ? `Referencia: ${g.reference.row.lot.name} · el lote más seco` : `${g.members.length} lotes asignados`}</p>{g.recommendation&&<><div className="mobile-split mt-4"><div><p className="mobile-kicker">Lámina de referencia</p><div className="mobile-value">{number(g.recommendation.appliedMm)} <small>mm</small></div></div><div><p className="mobile-kicker">Duración del turno</p><div className="mobile-value">{number(g.recommendation.minutes/60)} <small>h</small></div></div></div><p className="mobile-muted">{g.recommendation.feasible?`Fecha sugerida: ${dateLabel(g.recommendation.date)}`:'Fecha pendiente: revisar disponibilidad'}</p><MobileAction to="/riego?tab=cronograma&programar=1">Revisar y programar</MobileAction></>}<details className="mobile-detail-toggle"><summary>Lotes y fundamento</summary>{g.members.map(m=><div key={m.lotId} className="mobile-state-row"><b>{m.row?.lot.name||'Sin datos'}</b><span>{number(m.row?.state?.available_water_percent)}% útil</span></div>)}<p className="mobile-muted">Los lotes del turno se riegan juntos. El agua recomendada es adicional a la programada.</p>{g.warnings.map((w,i)=><p className="mobile-note" key={i}>{w}</p>)}</details></article>)}{!visible.length&&<p className="mobile-card mobile-muted">No hay turnos de riego asignados para esta finca.</p>}<MobileAction secondary disabled={query.isFetching} onClick={()=>query.refetch()}>Actualizar recomendaciones</MobileAction></>;
   return <section className="space-y-5">
       <InitialMoistureNotice />
     <div className="flex flex-wrap items-start justify-between gap-3">

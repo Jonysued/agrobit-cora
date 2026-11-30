@@ -237,7 +237,7 @@ export const weatherService = {
   // ---- Vista combinada según el modo de la finca ----
   // PASADO Y PRESENTE → estación propia (dato real observado)
   // FUTURO 7 DÍAS → proveedor de forecast. Nunca se mezclan.
-  async getCombinedWeather(farm) {
+  async getCurrentWeather(farm) {
     if (typeof farm === 'string') {
       const farms = await backend.entities.Farm.list();
       farm = farms.find(f => f.id === farm) || null;
@@ -249,23 +249,31 @@ export const weatherService = {
       this.getStationForFarm(farm.id),
       backend.entities.WeatherObservation.filter({ farm_id: farm.id }, '-timestamp', 1).then(rows => rows[0] || null),
     ]);
-    const [forecast, [station, current]] = await Promise.all([this.getForecast(farm), observedPromise]);
+    const [station, current] = await observedPromise;
     if (station) void this.refreshIfStale(farm.id, station).catch(() => {});
     const data_age_minutes = current?.timestamp ? Math.round((Date.now() - new Date(current.timestamp).getTime()) / 60000) : null;
     return {
       mode,
       station,
       current,
-      forecast,
-      forecastSource: forecast[0]?.source === 'open-meteo' ? 'Open-Meteo' : 'Pronóstico simulado',
       // Observado vs pronosticado, siempre identificado por origen
       observed_source: current ? 'weather_station' : null,
       last_observation_at: current?.timestamp || null,
       data_age_minutes,
       station_status: station ? stationStatusFor(data_age_minutes) : null,
       eto_source: current ? (current.eto_mm != null ? 'weather_station' : 'unavailable') : null,
-      forecast_eto_source: 'forecast_provider',
     };
+  },
+
+  async getCombinedWeather(farm) {
+    if (typeof farm === 'string') {
+      const farms = await backend.entities.Farm.list();
+      farm = farms.find(f => f.id === farm) || null;
+    }
+    const [observed, forecast] = await Promise.all([this.getCurrentWeather(farm), this.getForecast(farm)]);
+    return { ...observed, forecast,
+      forecastSource: forecast[0]?.source === 'open-meteo' ? 'Open-Meteo' : 'Pronóstico simulado',
+      forecast_eto_source: 'forecast_provider' };
   },
 
   // Map<lot_id, [pronóstico × 15 días a partir de mañana]>

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Pencil, Trash2, Plus, X } from 'lucide-react';
 import ConfigPanel, { Field, inputCls } from './ConfigPanel';
 import ProfileLayersEditor, { validateLayers } from './ProfileLayersEditor';
@@ -13,7 +13,12 @@ const toMm = v => (v == null ? '—' : `${Math.round(v * 10) / 10} mm`);
 // Target mín/máx en mm = VWC × profundidad del perfil × 10
 const targetMm = (vwc, depth) => (vwc != null && depth ? vwc * depth * 10 : null);
 
-export default function ProfileSection({ lots, profiles, onChange }) {
+export default function ProfileSection({ lots, profiles, onChange, editorOnly = false, initialProfile = null, onClose, onBusyChange }) {
+  const initialized = useRef(false);
+  const [configReady, setConfigReady] = useState(false);
+  const [configError, setConfigError] = useState(null);
+  const [loadingLayers, setLoadingLayers] = useState(false);
+  const [layerLoadError, setLayerLoadError] = useState(null);
   const [form, setForm] = useState(null);
   const [mmInputs, setMmInputs] = useState({});
   const [layers, setLayers] = useState([]);
@@ -58,7 +63,8 @@ export default function ProfileSection({ lots, profiles, onChange }) {
       });
       setMmCfg(cfgs);
       setDepthCfg(depthsByProfile);
-    }).catch(() => {});
+      setConfigReady(true);
+    }).catch(() => setConfigError('No se pudieron cargar las capas y la profundidad del perfil. Cerrá y volvé a intentar.'));
   }, [profiles]);
 
   // VWC ↔ mm de agua almacenada sobre la profundidad del perfil
@@ -71,12 +77,26 @@ export default function ProfileSection({ lots, profiles, onChange }) {
     initial: vwcToMmStr(p.initial_vwc, depth),
   });
 
-  const openNew = () => { setForm({ ...EMPTY }); initMmInputs(EMPTY, DEFAULT_FULL_PROFILE_DEPTH_CM); setLayers([]); setDeletedLayerIds([]); setSaveError(null); };
+  const openNew = () => { setLayerLoadError(null); setForm({ ...EMPTY, ...(editorOnly ? { lot_id: lots[0]?.id, name: `Perfil ${lots[0]?.name || ''}` } : {}) }); initMmInputs(EMPTY, DEFAULT_FULL_PROFILE_DEPTH_CM); setLayers([]); setDeletedLayerIds([]); setSaveError(null); };
   const openEdit = p => {
+    setLoadingLayers(true); setLayerLoadError(null); setLayers([]);
     setForm({ ...p }); initMmInputs(p, depthCfg[p.id]?.depth ?? DEFAULT_FULL_PROFILE_DEPTH_CM); setDeletedLayerIds([]); setSaveError(null);
     backend.entities.SoilLayer.filter({ soil_profile_id: p.id })
       .then(ls => setLayers(ls.sort((a, b) => a.depth_top_cm - b.depth_top_cm)))
-      .catch(() => setLayers([]));
+      .catch(() => setLayerLoadError('No se pudieron cargar las capas. Cerrá y volvé a intentar antes de guardar.'))
+      .finally(() => setLoadingLayers(false));
+  };
+
+  useEffect(() => {
+    if (!editorOnly || !configReady || initialized.current) return;
+    initialized.current = true;
+    if (initialProfile) openEdit(initialProfile);
+    else openNew();
+  }, [editorOnly, configReady, initialProfile]);
+
+  const closeEditor = () => {
+    if (busy) return;
+    setForm(null); setLayers([]); setDeletedLayerIds([]); onClose?.();
   };
 
   // ---- Edición de capas (estado local; se persisten al guardar el perfil) ----
@@ -93,10 +113,11 @@ export default function ProfileSection({ lots, profiles, onChange }) {
 
   const save = async e => {
     e.preventDefault(); setSaveError(null);
+    if (busy || loadingLayers || layerLoadError || !configReady) return;
     const rootDepth = num(form.root_zone_depth_cm);
     const { errors } = validateLayers(layers, rootDepth);
     if (errors.length) { setSaveError('Corregí los errores de las capas antes de guardar.'); return; }
-    setBusy(true);
+    setBusy(true); onBusyChange?.(true);
     // Los parámetros se ingresan en mm: se convierten a VWC con la
     // profundidad del PERFIL (sonda vinculada o estándar 120 cm),
     // nunca con la profundidad radicular — variables independientes
@@ -105,38 +126,52 @@ export default function ProfileSection({ lots, profiles, onChange }) {
     const payload = { ...form };
     delete payload.management_allowed_depletion_percent;
     delete payload.target_refill_percent;
-    const saved = await waterForecastService.saveProfile({
-      ...payload,
-      root_zone_depth_cm: rootDepth,
-      field_capacity_vwc: mmToVwc(mmInputs.field_capacity),
-      wilting_point_vwc: mmToVwc(mmInputs.wilting_point),
-      target_min_vwc: mmToVwc(mmInputs.target_min),
-      target_max_vwc: mmToVwc(mmInputs.target_max),
-      initial_vwc: mmToVwc(mmInputs.initial),
-      current_kc: num(form.current_kc),
-      kc_override_start_date: form.kc_override_start_date || null,
-      kc_override_end_date: form.kc_override_end_date || null,
-      phenology_delay_days: num(form.phenology_delay_days) ?? 0,
-      phenology_delay_start_date: form.phenology_delay_start_date || null,
-      phenology_delay_end_date: form.phenology_delay_end_date || null,
-      saturation_vwc: num(form.saturation_vwc),
-      saturated_hydraulic_conductivity_mm_day: num(form.saturated_hydraulic_conductivity_mm_day),
-    });
-    const profileId = saved?.id || form.id;
-    for (const l of layers) {
-      const payload = {
-        soil_profile_id: profileId,
-        depth_top_cm: Number(l.depth_top_cm),
-        depth_bottom_cm: Number(l.depth_bottom_cm),
-        field_capacity_vwc: Number(l.field_capacity_vwc),
-        wilting_point_vwc: Number(l.wilting_point_vwc),
-        saturation_vwc: num(l.saturation_vwc),
-      };
-      if (l.id) await backend.entities.SoilLayer.update(l.id, payload);
-      else await backend.entities.SoilLayer.create(payload);
-    }
-    for (const id of deletedLayerIds) await backend.entities.SoilLayer.delete(id);
-    setBusy(false); setForm(null); setLayers([]); setDeletedLayerIds([]); onChange();
+    try {
+      const saved = await waterForecastService.saveProfile({
+        ...payload,
+        root_zone_depth_cm: rootDepth,
+        field_capacity_vwc: mmToVwc(mmInputs.field_capacity),
+        wilting_point_vwc: mmToVwc(mmInputs.wilting_point),
+        target_min_vwc: mmToVwc(mmInputs.target_min),
+        target_max_vwc: mmToVwc(mmInputs.target_max),
+        initial_vwc: mmToVwc(mmInputs.initial),
+        current_kc: num(form.current_kc),
+        kc_override_start_date: form.kc_override_start_date || null,
+        kc_override_end_date: form.kc_override_end_date || null,
+        phenology_delay_days: num(form.phenology_delay_days) ?? 0,
+        phenology_delay_start_date: form.phenology_delay_start_date || null,
+        phenology_delay_end_date: form.phenology_delay_end_date || null,
+        saturation_vwc: num(form.saturation_vwc),
+        saturated_hydraulic_conductivity_mm_day: num(form.saturated_hydraulic_conductivity_mm_day),
+      });
+      const profileId = saved?.id || form.id;
+      if (!profileId) throw new Error('No se pudo guardar el perfil.');
+      setForm(f => ({ ...f, id: profileId }));
+      for (const [index, l] of layers.entries()) {
+        const payload = {
+          soil_profile_id: profileId,
+          depth_top_cm: Number(l.depth_top_cm),
+          depth_bottom_cm: Number(l.depth_bottom_cm),
+          field_capacity_vwc: Number(l.field_capacity_vwc),
+          wilting_point_vwc: Number(l.wilting_point_vwc),
+          saturation_vwc: num(l.saturation_vwc),
+        };
+        if (l.id) await backend.entities.SoilLayer.update(l.id, payload);
+        else {
+          const created = await backend.entities.SoilLayer.create(payload);
+          if (!created?.id) throw new Error('No se pudo guardar una capa.');
+          setLayers(ls => ls.map((layer, i) => i === index ? { ...layer, id: created.id } : layer));
+        }
+      }
+      for (const id of deletedLayerIds) {
+        await backend.entities.SoilLayer.delete(id);
+        setDeletedLayerIds(ids => ids.filter(layerId => layerId !== id));
+      }
+      await onChange();
+      setForm(null); setLayers([]); setDeletedLayerIds([]);
+    } catch (error) {
+      setSaveError(`No se pudo completar el guardado: ${error.message || 'intentá nuevamente'}. Revisá el perfil antes de reintentar.`);
+    } finally { setBusy(false); onBusyChange?.(false); }
   };
 
   const del = async p => {
@@ -150,18 +185,22 @@ export default function ProfileSection({ lots, profiles, onChange }) {
   const convDepth = form?.id ? (depthCfg[form.id]?.depth ?? DEFAULT_FULL_PROFILE_DEPTH_CM) : DEFAULT_FULL_PROFILE_DEPTH_CM;
   const layerChecks = form ? validateLayers(layers, num(form.root_zone_depth_cm)) : { errors: [], warnings: [] };
 
+  if (configError) return <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{configError}</p>;
+  if (editorOnly && !form) return <p role="status" className="p-4 text-sm text-slate-500">Cargando perfil completo…</p>;
+  const Panel = editorOnly ? React.Fragment : ConfigPanel;
   return (
-    <ConfigPanel title="Perfiles de suelo" description={`Valores en mm de agua almacenada sobre el perfil completo · ${profiles.length} configurado(s)`}>
-      {!form && <button onClick={openNew} className="flex items-center gap-1.5 rounded-lg bg-emerald-900 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-emerald-800"><Plus size={14} />Nuevo perfil</button>}
+    <Panel {...(editorOnly ? {} : { title: "Perfiles de suelo", description: `Valores en mm de agua almacenada sobre el perfil completo · ${profiles.length} configurado(s)` })}>
+      {!editorOnly && !form && <button disabled={!configReady} onClick={openNew} className="flex items-center gap-1.5 rounded-lg bg-emerald-900 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-emerald-800"><Plus size={14} />Nuevo perfil</button>}
       {form && (
         <form onSubmit={save} className="rounded-xl border border-slate-200 bg-slate-50 p-4">
           <div className="mb-3 flex items-center justify-between">
             <b className="text-sm text-charcoal">{form.id ? 'Editar perfil' : 'Nuevo perfil'}</b>
-            <button type="button" onClick={() => { setForm(null); setLayers([]); setDeletedLayerIds([]); }} className="text-slate-400 hover:text-slate-600"><X size={16} /></button>
+            <button type="button" aria-label="Cancelar edición" disabled={busy} onClick={closeEditor} className="text-slate-400 hover:text-slate-600"><X size={16} /></button>
           </div>
+          <fieldset disabled={busy || loadingLayers || !!layerLoadError} className="min-w-0">
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <Field label="Lote">
-              <select required value={form.lot_id} onChange={e => set('lot_id', e.target.value)} className={inputCls}>
+              <select required disabled={editorOnly} value={form.lot_id} onChange={e => set('lot_id', e.target.value)} className={inputCls}>
                 <option value="">Seleccionar…</option>
                 {lots.map(l => <option key={l.id} value={l.id}>{l.name} ({l.farm})</option>)}
               </select>
@@ -205,11 +244,14 @@ export default function ProfileSection({ lots, profiles, onChange }) {
             onRemove={removeLayer}
             onChangeLayer={setLayer}
           />
+          </fieldset>
+          {loadingLayers && <p role="status" className="mt-2 text-sm text-slate-500">Cargando capas…</p>}
+          {layerLoadError && <p role="alert" className="mt-2 text-sm text-red-700">{layerLoadError}</p>}
           {saveError && <p className="mt-2 rounded-lg bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700">{saveError}</p>}
-          <button disabled={busy} className="mt-4 w-full rounded-xl bg-emerald-900 py-2.5 font-bold text-white transition hover:bg-emerald-800 disabled:opacity-60">{busy ? 'Guardando…' : 'Guardar perfil'}</button>
+          <button disabled={busy || loadingLayers || !!layerLoadError || !configReady} className="mt-4 w-full rounded-xl bg-emerald-900 py-2.5 font-bold text-white transition hover:bg-emerald-800 disabled:opacity-60">{busy ? 'Guardando…' : 'Guardar perfil'}</button>
         </form>
       )}
-      {profiles.length > 0 && (
+      {!editorOnly && profiles.length > 0 && (
         <div className="mt-4 overflow-x-auto">
           <table className="w-full min-w-[900px] text-sm">
             <thead><tr className="border-b border-slate-200 text-left text-[11px] uppercase tracking-wide text-slate-400"><th className="py-2 pr-3">Lote</th><th className="pr-3">Suelo</th><th className="pr-3">Perfil / Rad. (cm)</th><th className="pr-3">CC / PM (mm)</th><th className="pr-3">Target mín / máx (mm)</th><th className="pr-3">Ksat</th><th className="pr-3">Capas</th><th /></tr></thead>
@@ -226,7 +268,7 @@ export default function ProfileSection({ lots, profiles, onChange }) {
                   <td className="pr-3 text-slate-600">{p.saturated_hydraulic_conductivity_mm_day != null ? `${p.saturated_hydraulic_conductivity_mm_day} mm/d` : '—'}</td>
                   <td className="pr-3 text-slate-600">{layerCounts[p.id] || 0}</td>
                   <td className="whitespace-nowrap text-right">
-                    <button onClick={() => openEdit(p)} className="rounded-lg border border-slate-200 px-2 py-1 text-xs font-bold text-slate-600 transition hover:border-emerald-600 hover:bg-emerald-50 hover:text-emerald-800"><Pencil size={12} className="inline" /> Editar</button>
+                    <button disabled={!configReady} onClick={() => openEdit(p)} className="rounded-lg border border-slate-200 px-2 py-1 text-xs font-bold text-slate-600 transition hover:border-emerald-600 hover:bg-emerald-50 hover:text-emerald-800"><Pencil size={12} className="inline" /> Editar</button>
                     <button onClick={() => del(p)} className="ml-1.5 rounded-lg p-1.5 text-slate-400 transition hover:bg-red-50 hover:text-red-600"><Trash2 size={14} /></button>
                   </td>
                 </tr>
@@ -235,6 +277,6 @@ export default function ProfileSection({ lots, profiles, onChange }) {
           </table>
         </div>
       )}
-    </ConfigPanel>
+    </Panel>
   );
 }

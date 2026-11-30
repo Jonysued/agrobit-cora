@@ -57,3 +57,43 @@ test('tras el reinicio usa sólo la ET0 nueva y agrupa lluvia en fecha argentina
   assert.deepEqual(observed.byDay.get('2026-09-24'), { rain: 2, eto: 5.2 });
   assert.deepEqual(observed.byDay.get('2026-09-25'), { rain: 4, eto: 1.3 });
 });
+
+test('Op 3 NE: Davis midnight carries do not create new rain on Oct 13 or 14', () => {
+  const observed=aggregateGaritaObservations([
+    {source:'davis',timestamp:'2026-10-13T02:00:04Z',rainfall_mm:2.2},
+    {source:'davis',timestamp:'2026-10-13T03:00:05Z',rainfall_mm:2.2},
+    {source:'davis',timestamp:'2026-10-13T10:00:04Z',rainfall_mm:25},
+    {source:'davis',timestamp:'2026-10-14T03:00:04Z',rainfall_mm:27.2},
+    {source:'davis',timestamp:'2026-10-14T03:30:03Z',rainfall_mm:0},
+  ]);
+  assert.equal(observed.byDay.get('2026-10-12').rain,2.2);
+  assert.equal(observed.byDay.get('2026-10-13').rain,25);
+  assert.equal(observed.byDay.get('2026-10-14').rain,0);
+});
+test('retains newly detected late-night rain on the previous date',()=>{
+  const observed=aggregateGaritaObservations([
+    {source:'davis',timestamp:'2026-10-13T02:30:00Z',rainfall_mm:2},
+    {source:'davis',timestamp:'2026-10-13T03:00:00Z',rainfall_mm:3},
+    {source:'davis',timestamp:'2026-10-13T03:30:00Z',rainfall_mm:0},
+  ]);
+  assert.equal(observed.byDay.get('2026-10-12').rain,3);
+  assert.equal(observed.byDay.get('2026-10-13').rain,0);
+});
+test('new boundary increment already normalized by sync is retained exactly once',()=>{
+ const rows=[{source:'davis',timestamp:'2026-10-13T02:30:00Z',rainfall_mm:2},
+ {source:'davis',timestamp:'2026-10-13T03:00:00Z',rainfall_mm:1,quality_status:'day_boundary_increment'}];
+ assert.equal(aggregateGaritaObservations([...rows,rows[1]]).byDay.get('2026-10-12').rain,3);
+ assert.equal(aggregateGaritaObservations(rows).byDay.get('2026-10-13').rain,0);
+});
+test('a flagged duplicate counter stays in the audit ledger but contributes no rain',()=>{
+ const result=aggregateGaritaObservations([
+  {timestamp:'2026-10-14T15:30:04Z',source:'davis',rainfall_mm:27.2,quality_status:'duplicate_daily_counter'},
+  {timestamp:'2026-10-14T16:00:04Z',source:'davis',rainfall_mm:1,quality_status:'ok'}]);
+ assert.equal(result.byDay.get('2026-10-14').rain,1);
+});
+test('Davis measurements stop at the actual sensor reading, not later API response times',async()=>{
+ const {observationsThroughStationReading}=await import('../garitaWeather.js');
+ const rows=[{timestamp:'2026-10-13T10:00:00Z'},{timestamp:'2026-10-14T15:30:04Z'}];
+ assert.deepEqual(observationsThroughStationReading({provider:'davis',last_data_at:'2026-10-13T10:15:00Z'},rows),[rows[0]]);
+ assert.deepEqual(observationsThroughStationReading({provider:'generic'},rows),rows);
+});

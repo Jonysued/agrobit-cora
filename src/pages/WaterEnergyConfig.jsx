@@ -9,8 +9,11 @@ import LinkSection from '@/components/waterEnergy/config/LinkSection';
 import FarmLocationSection from '@/components/waterEnergy/config/FarmLocationSection';
 import WeatherSourceSection from '@/components/waterEnergy/config/WeatherSourceSection';
 import WeatherStationSection from '@/components/waterEnergy/config/WeatherStationSection';
+import { useIsMobile } from '@/hooks/use-mobile';
+import { MobileDisclosure } from '@/components/mobile/MobileUI';
 
 export default function WaterEnergyConfig({ embedded = false }) {
+  const mobile = useIsMobile();
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const refresh = async () => {
@@ -30,6 +33,7 @@ export default function WaterEnergyConfig({ embedded = false }) {
   };
   useEffect(() => { refresh().catch(() => setError(true)); }, []);
   if (!data) return error ? <div className="p-6 text-sm text-slate-500">No se pudo cargar la configuración.</div> : <LoadingState />;
+  if (mobile) return <div className="mt-5"><h2>Agua y energía</h2><p className="mobile-subtitle">Configuraciones agrupadas.</p><MobileDisclosure title="Suelos y humedad inicial"><ProfileSection lots={data.lots} profiles={data.profiles} onChange={refresh}/></MobileDisclosure><MobileDisclosure title="Sondas y vinculación"><SensorSection lots={data.lots} probes={data.probes} profiles={data.profiles} models={data.models} onChange={refresh}/><LinkSection lots={data.lots} profiles={data.profiles} probes={data.probes} models={data.models} pumps={data.pumps} onChange={refresh}/></MobileDisclosure><MobileDisclosure title="Pozos, bombas y tarifas"><PumpSection lots={data.lots} pumps={data.pumps} onChange={refresh}/><TariffSection tariffs={data.tariffs} onChange={refresh}/></MobileDisclosure><MobileDisclosure title="Fincas y fuentes meteorológicas"><FarmLocationSection lots={data.lots} farms={data.farms} onChange={refresh}/><WeatherSourceSection lots={data.lots} farms={data.farms} stations={data.stations} onChange={refresh}/><WeatherStationSection farms={data.farms} stations={data.stations} onChange={refresh}/></MobileDisclosure></div>;
   return (
     <div className={embedded ? "space-y-5" : "mx-auto max-w-[1200px] space-y-5 p-4 md:p-6"}>
       <div>

@@ -1,7 +1,8 @@
 // Cálculos puros compartidos por la calibración programada y sus pruebas.
-const dayKey = timestamp => new Intl.DateTimeFormat('en-CA', {
+const dayKeyFormatter = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'America/Argentina/Buenos_Aires', year: 'numeric', month: '2-digit', day: '2-digit',
-}).format(new Date(timestamp));
+});
+const dayKey = timestamp => dayKeyFormatter.format(new Date(timestamp));
 const nextDay = day => new Date(Date.parse(day + 'T12:00:00Z') + 86400000).toISOString().slice(0, 10);
 const round = (value, decimals) => Math.round(value * 10 ** decimals) / 10 ** decimals;
 const median = values => {

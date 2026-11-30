@@ -551,18 +551,26 @@ export const soilWaterService = {
   },
 
   // ---- Detalle completo de una sonda (solo monitoreo) ----
-  async getProbeAnalysis(probeId) {
-    const probes = await sensorService.getProbes();
+  async getProbeAnalysis(probeId, { days = 95, latestOnly = false } = {}) {
+    const asOf = Date.now();
+    const [probes, lots, profiles, models] = await Promise.all([
+      sensorService.getProbes(), backend.entities.Lot.list(),
+      backend.entities.SoilProfile.list(), backend.entities.SoilBehaviorModel.list(),
+    ]);
     const probe = probes.find(p => p.id === probeId);
     if (!probe) return null;
-    const [lots, profiles, models] = await Promise.all([backend.entities.Lot.list(), backend.entities.SoilProfile.list(), backend.entities.SoilBehaviorModel.list()]);
     const lot = linkedLotsFor(probe, lots, profiles, models)[0] || null;
     const [allChannels, readings] = await Promise.all([
       sensorService.getAllProbeChannels(probe.id),
-      sensorService.getProbeReadings(probe.id, Date.now() - 95 * DAY_MS, Date.now()),
+      latestOnly
+        ? backend.entities.SensorReading.filter({ probe_id: probe.id }, '-timestamp,-id', 600)
+        : sensorService.getProbeReadings(probe.id, asOf - Math.min(95, Math.max(2, days)) * DAY_MS, asOf, { rolling: true }),
     ]);
     const channels = allChannels.filter(channel => channel.sensor_type === 'soil_moisture');
     if (!channels.length) return { probe, lot, missing: 'La sonda no tiene canales configurados.' };
+    if (latestOnly && !channels.every(channel => readings.some(reading => reading.probe_channel_id === channel.id))) {
+      throw new Error('El estado actual requiere completar las lecturas de todos los canales.');
+    }
     if (!lot) {
       if (!readings.length) return { probe, lot: null, missing: 'Sin lecturas — sincronizá la sonda en Configuración → Sensores.' };
       return { ...unlinkedProbeState(probe, channels, readings), channels, measurement_channels: allChannels, readings, events: { irrigation: [], rain: [] } };
@@ -570,6 +578,11 @@ export const soilWaterService = {
     const profile = profiles.find(p => p.lot_id === lot.id) || null;
     const state = await buildState(profile, channels, readings);
     const history = state._model ? usefulWaterSeries(readings, channels, state._model) : [];
+
+    if (latestOnly) return {
+      probe, lot, channels, measurement_channels: allChannels, readings,
+      profile, ...state, history: [], events: { irrigation: [], rain: [] },
+    };
 
     // La calibración usa el mismo riego observado que el balance. Incluye
     // fechas sin mm calculables para excluirlas de días de secado.

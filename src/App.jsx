@@ -18,6 +18,8 @@ const AppLayout = lazy(() => import('@/components/AppLayout'));
 import { FarmProvider } from '@/lib/FarmContext';
 const MapPage = lazy(() => import('@/pages/MapPage'));
 const Dashboard = lazy(() => import('@/pages/Dashboard'));
+const MobileMore = lazy(() => import('@/pages/MobileMore'));
+const MobileWeather = lazy(() => import('@/pages/MobileWeather'));
 const Lots = lazy(() => import('@/pages/Lots'));
 const LotDetail = lazy(() => import('@/pages/LotDetail'));
 const Irrigation = lazy(() => import('@/pages/Irrigation'));
@@ -64,6 +66,8 @@ const AuthenticatedApp = () => {
           <Route path="/" element={<Navigate to="/dashboard" replace />} />
           <Route path="/mapa" element={<MapPage />} />
           <Route path="/dashboard" element={<Dashboard />} />
+          <Route path="/mas" element={<MobileMore />} />
+          <Route path="/clima" element={<MobileWeather />} />
           <Route path="/lotes" element={<Lots />} />
           <Route path="/lotes/:id" element={<LotDetail />} />
           <Route path="/produccion" element={<Navigate to="/configuracion?tab=produccion" replace />} />

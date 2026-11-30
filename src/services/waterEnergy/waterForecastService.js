@@ -1,14 +1,14 @@
 import { monitoringService } from '@/services/irrigation/monitoringService';
 import { buildTurnPlan } from '@/services/irrigation/turnRecommendations';
 import { businessDay } from '@/services/irrigation/planning';
-import { backend } from '@/api/backendClient';
+import { backend, supabase } from '@/api/backendClient';
 import { weatherService } from './weatherService';
 import { kcService } from './kcService';
 import { energyService } from './energyService';
 import { irrigationRecommendationService } from './irrigationRecommendationService';
 import { lotWaterStateService } from './lotWaterStateService';
 import { runUsefulWaterScenario } from './engine/waterBalanceEngine';
-import { forecastDrydownFactor, probeProfileLoss } from './soilResponse';
+import { advanceLotCycle, lotCycleLoss } from './soilResponse';
 
 // ============================================================
 // waterForecastService — orquestador del módulo Water & Energy.
@@ -38,35 +38,37 @@ const OVERVIEW_DISPLAY_MS = 10 * 60_000;
 let overviewCache = null;
 let overviewPending = null;
 let overviewGeneration = 0;
+let currentCache = null, currentPending = null;
+const invalidateOverview = () => {
+  overviewGeneration += 1;
+  overviewCache = null;
+  overviewPending = null;
+  currentCache = null;
+  currentPending = null;
+};
+supabase.auth.onAuthStateChange(invalidateOverview);
 
 // Una operación del usuario (riego, perfil, lote, etc.) invalida el
 // resumen inmediatamente; las visitas repetidas de solo lectura no.
 if (typeof window !== 'undefined') {
-  window.addEventListener('lucient:data-mutated', () => {
-    overviewGeneration += 1;
-    overviewCache = null;
-    overviewPending = null;
-  });
+  window.addEventListener('lucient:data-mutated', invalidateOverview);
 }
 
 // Insumos diarios: el Kc se recalcula para cada fecha según cultivo,
 // edad del lote, etapa fenológica y desfase de campaña configurado.
-function forecastInputs(weatherDays, lot, profile, etcCorrectionFactor = 1, postRiseFactor = 1, model = null, scheduledByDate = new Map(), recentRecharge = false, referenceKcs = {}, meanEto = null, lotTaw = null) {
-  let rechargeAt = recentRecharge ? 0 : null;
+function forecastInputs(weatherDays, lot, profile, etcCorrectionFactor = 1, postRiseFactor = 1, model = null, scheduledByDate = new Map(), recentRecharge = false, referenceKcs = {}, meanEto = null, lotTaw = null, lotCycle = null) {
+  let cycle = lotCycle ?? { phase: recentRecharge ? 0 : null, rechargeMm: 0 };
   const firstDate = weatherDays?.[0]?.date;
   const asOfDay = firstDate ? new Date(Date.parse(`${firstDate}T12:00:00Z`) - 86400000).toISOString().slice(0, 10) : null;
-  return (weatherDays || []).map((w, index) => {
+  let pendingRecharge = scheduledByDate.get(asOfDay) ?? 0;
+  return (weatherDays || []).map(w => {
     const kc = kcService.kcForLotDate(lot, w.date, profile);
-    const factor = forecastDrydownFactor(model, index, rechargeAt, asOfDay);
-    const profileLoss = probeProfileLoss(model, {
-      eto: w.eto_mm ?? 0, kc, referenceKc: referenceKcs[w.date],
-      date: w.date, forecastFactor: factor, meanEto, lotTaw,
-    });
-    // La recarga prevista se refleja en el punto del día siguiente;
-    // el primer descenso posterior inicia otra fase del ciclo aprendido.
-    if ((w.effective_rainfall_mm ?? w.rainfall_mm ?? 0) > 0 || (scheduledByDate.get(w.date) ?? 0) > 0) {
-      rechargeAt = index + 2;
-    }
+    cycle = advanceLotCycle(cycle, pendingRecharge);
+    const profileLoss = lotCycleLoss(model, { date: w.date, eto: w.eto_mm ?? 0,
+      meanEto, cycle });
+    const factor = 1;
+    pendingRecharge = (w.effective_rainfall_mm ?? w.rainfall_mm ?? 0)
+      + (scheduledByDate.get(w.date) ?? 0);
     return {
       date: w.date,
       eto_mm: w.eto_mm ?? 0,
@@ -181,7 +183,7 @@ function buildRow(lot, curve, weatherDays, pumps, tariffs, designs) {
   const kc_missing = kc == null;
   const scheduledByDate = new Map((curve.events?.scheduled || []).map(e => [e.date, e.mm]));
   const baseDays = forecastInputs(weatherDays, lot, profile,
-    curve.etc_correction_factor ?? 1, curve.post_rise_factor ?? 1, model, new Map(), curve.recent_recharge, curve.reference_kc_by_date, curve.garita_mean_eto, curve.config.total_available_water_capacity_mm);
+    curve.etc_correction_factor ?? 1, curve.post_rise_factor ?? 1, model, new Map(), curve.recent_recharge, curve.reference_kc_by_date, curve.garita_mean_eto, curve.config.total_available_water_capacity_mm, curve.lot_response_cycle);
   const forecast_quality = forecastQuality(curve, weatherDays, kc_missing);
   const config = {
     total_available_water_capacity_mm: curve.config.total_available_water_capacity_mm,
@@ -192,7 +194,7 @@ function buildRow(lot, curve, weatherDays, pumps, tariffs, designs) {
   // (solo lluvia − ETc), sin ningún riego futuro.
   const scenarioNoIrrigation = runUsefulWaterScenario(curve.currentUsefulMm, config, baseDays, curve.recent_recharge);
   const scheduledBaseDays = forecastInputs(weatherDays, lot, profile,
-    curve.etc_correction_factor ?? 1, curve.post_rise_factor ?? 1, model, scheduledByDate, curve.recent_recharge, curve.reference_kc_by_date, curve.garita_mean_eto, curve.config.total_available_water_capacity_mm);
+    curve.etc_correction_factor ?? 1, curve.post_rise_factor ?? 1, model, scheduledByDate, curve.recent_recharge, curve.reference_kc_by_date, curve.garita_mean_eto, curve.config.total_available_water_capacity_mm, curve.lot_response_cycle);
   const days = scheduledBaseDays.map(d => ({
     ...d,
     irrigation_mm: scheduledByDate.get(d.date) ?? 0,
@@ -215,7 +217,7 @@ function buildRow(lot, curve, weatherDays, pumps, tariffs, designs) {
   const scenarioWithIrrigation = recommendation
     ? runUsefulWaterScenario(curve.currentUsefulMm, config,
       forecastInputs(weatherDays, lot, profile, curve.etc_correction_factor ?? 1,
-        curve.post_rise_factor ?? 1, model, recommendedByDate, curve.recent_recharge, curve.reference_kc_by_date, curve.garita_mean_eto, curve.config.total_available_water_capacity_mm)
+        curve.post_rise_factor ?? 1, model, recommendedByDate, curve.recent_recharge, curve.reference_kc_by_date, curve.garita_mean_eto, curve.config.total_available_water_capacity_mm, curve.lot_response_cycle)
         .map(d => ({ ...d, irrigation_mm: recommendedByDate.get(d.date) ?? 0 })),
       curve.recent_recharge, pendingTodayMm)
     : scenarioScheduled;
@@ -242,6 +244,26 @@ function buildRow(lot, curve, weatherDays, pumps, tariffs, designs) {
 }
 
 export const waterForecastService = {
+  // El estado actual no espera al proveedor de pronóstico ni calcula
+  // escenarios futuros. La consulta completa reutiliza esta misma pasada.
+  getCurrentOverview() {
+    if (currentCache && Date.now() - currentCache.updatedAt < OVERVIEW_FRESH_MS) return Promise.resolve(currentCache.data);
+    if (currentPending) return currentPending;
+    const generation = overviewGeneration;
+    const request = this.getLots().then(async lots => {
+      const curves = await lotWaterStateService.getLotStates(lots, { withHistory: false });
+      const rows = lots.map(lot => {
+        const curve = curves.get(lot.id);
+        const usable = curve?.forecast_status === 'ok' && curve.config?.configuration_status === 'complete' && curve.currentUsefulMm != null;
+        return { lot, profile: curve?.profile, state: usable ? buildState(curve) : null, forecast_status: usable ? 'ok' : 'no_disponible' };
+      });
+      const data = { lots, curves, rows };
+      if (generation === overviewGeneration) currentCache = { data, updatedAt: Date.now() };
+      return data;
+    }).finally(() => { if (currentPending === request) currentPending = null; });
+    currentPending = request;
+    return request;
+  },
   peekFarmOverview() {
     return overviewCache && Date.now() - overviewCache.updatedAt < OVERVIEW_DISPLAY_MS
       ? overviewCache : null;
@@ -275,6 +297,7 @@ export const waterForecastService = {
   },
 
   async calculateFarmOverview() {
+    const currentPromise = this.getCurrentOverview();
     const lotsPromise = this.getLots();
     const pumpsPromise = energyService.getPumps();
     const tariffsPromise = energyService.getTariffs();
@@ -284,7 +307,7 @@ export const waterForecastService = {
     const lots = await lotsPromise;
     // La reconstrucción del pasado y el pronóstico remoto son independientes.
     // Ambos arrancan tan pronto están los lotes, en lugar de sumar latencias.
-    const curvesPromise = lotWaterStateService.getLotStates(lots, { withHistory: false });
+    const curvesPromise = currentPromise.then(current => current.curves);
     const weatherPromise = weatherService.getFarmForecast(lots);
     const [pumps, tariffs, designs, curves, weather, devices, programs] = await Promise.all([
       pumpsPromise,

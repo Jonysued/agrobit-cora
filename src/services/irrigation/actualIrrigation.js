@@ -41,6 +41,7 @@ export function applicationRate(design, lot) {
 export function observedIrrigation(devices, events, lots, designs, now = Date.now(), from = -Infinity) {
   const intervals = activeIntervals(events, now), byLot = new Map(), pumpHours = new Map(), warnings = new Map();
   const segments = [];
+  const deliveries = [];
   const warn = (id, message) => warnings.set(id, [...new Set([...(warnings.get(id) || []), message])]);
   for (const valve of devices.filter(d => d.kind === 'valve')) {
     for (const v of intervals.filter(i => i.deviceId === valve.id)) {
@@ -69,6 +70,7 @@ export function observedIrrigation(devices, events, lots, designs, now = Date.no
       const factor = portions.has('') ? 1 : Math.min(1, portions.size * 0.5);
       const rate = active[0].rate;
       if (rate == null) warn(lotId, 'riego registrado sin lámina calculable: falta diseño de riego o marco de plantación');
+      if (rate != null) deliveries.push({ lotId, start, end, mmPerHour: rate * factor });
       while (start < end) {
         const date = irrigationDay(start);
         const stop = Math.min(end, Date.parse(`${date}T00:00:00-03:00`) + DAY);
@@ -89,5 +91,5 @@ export function observedIrrigation(devices, events, lots, designs, now = Date.no
       values.push([interval.start, interval.end]); pumpHours.set(well.pump_id, values);
     }
   }
-  return { byLot, pumpHours, warnings, segments, asOf: now };
+  return { byLot, pumpHours, warnings, segments, deliveries, asOf: now };
 }
