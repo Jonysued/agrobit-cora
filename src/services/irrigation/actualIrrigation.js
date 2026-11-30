@@ -1,6 +1,7 @@
 // Monitoring is the sole source of executed irrigation. A valve only delivers
 // water while its well is known to be running. Unknown prior states never count.
 const DAY = 86400000;
+const MAX_OPEN_MS = DAY;
 const OFFSET = 3 * 3600000;
 export const irrigationDay = time => new Date(time - OFFSET).toISOString().slice(0, 10);
 export function recordedPumpHours(intervals, start, end) {
@@ -44,14 +45,20 @@ export function observedIrrigation(devices, events, lots, designs, now = Date.no
   const deliveries = [];
   const warn = (id, message) => warnings.set(id, [...new Set([...(warnings.get(id) || []), message])]);
   for (const valve of devices.filter(d => d.kind === 'valve')) {
-    for (const v of intervals.filter(i => i.deviceId === valve.id)) {
+    for (const raw of intervals.filter(i => i.deviceId === valve.id)) {
+      // Un riego nunca dura más de 24 h: una apertura más larga es un
+      // cierre no registrado y solo se cuentan sus primeras 24 h.
+      const capped = raw.end - raw.start > MAX_OPEN_MS;
+      const v = capped ? { ...raw, end: raw.start + MAX_OPEN_MS, open: false } : raw;
+      // Solo una válvula que sigue abierta pide acción (y pausa el lote).
+      if (capped && raw.open) for (const lotId of valve.lot_ids || []) warn(lotId,
+        'válvula abierta hace más de 24 h sin cierre registrado: se cuentan solo 24 h de riego; registrá el cierre en Monitoreo de riegos');
       for (const w of intervals.filter(i => i.deviceId === valve.parent_well_id)) {
         const start = Math.max(v.start, w.start, from), end = Math.min(v.end, w.end);
         if (end <= start) continue;
         for (const lotId of valve.lot_ids || []) {
           segments.push({ lotId, valveId: valve.id, portion: valve.portion || '', start, end,
             open: v.open && w.open, rate: applicationRate(designs.find(d => d.lot_id === lotId), lots.find(l => l.id === lotId)) });
-          if (v.open && w.open && now - Math.max(v.start, w.start) > DAY) warn(lotId, 'equipo activo por más de 24 h: revisar cierre en Monitoreo de riegos');
         }
       }
     }
@@ -88,7 +95,8 @@ export function observedIrrigation(devices, events, lots, designs, now = Date.no
     if (!well.pump_id) continue;
     for (const interval of intervals.filter(i => i.deviceId === well.id)) {
       const values = pumpHours.get(well.pump_id) || [];
-      values.push([interval.start, interval.end]); pumpHours.set(well.pump_id, values);
+      // Un pozo tampoco funciona más de 24 h seguidas.
+      values.push([interval.start, Math.min(interval.end, interval.start + MAX_OPEN_MS)]); pumpHours.set(well.pump_id, values);
     }
   }
   return { byLot, pumpHours, warnings, segments, deliveries, asOf: now };

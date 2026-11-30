@@ -65,3 +65,27 @@ test('a completed valve session does not inherit a well left running warning', (
   assert.equal(result.warnings.has('a'), false);
   assert.equal(result.byLot.get('a').get('2026-10-10').inProgress, false);
 });
+test('una válvula olvidada abierta cuenta como máximo 24 h de riego', () => {
+  const now = at(12) + 3 * 86400000;
+  const result = calculate([e('w', true, 6), e('v', true, 6)], [well, valve], [design], now);
+  const total = [...result.byLot.get('a').values()].reduce((sum, row) => sum + row.mm, 0);
+  assert.equal(Math.round(total), 48); // 24 h × 2 mm/h, no 78 h
+  assert.ok(result.warnings.get('a').some(w => w.includes('sin cierre registrado')));
+  assert.ok([...result.byLot.get('a').values()].every(row => !row.inProgress));
+});
+test('un pozo olvidado encendido cuenta como máximo 24 h de bombeo', () => {
+  const now = at(12) + 3 * 86400000;
+  const result = calculate([e('w', true, 6)], [well, valve], [design], now);
+  assert.equal(recordedPumpHours(result.pumpHours.get('p'), at(0), now), 24);
+});
+test('un riego normal de menos de 24 h no cambia', () => {
+  const result = calculate([e('w', true, 6), e('v', true, 6), e('v', false, 10)]);
+  assert.equal(result.byLot.get('a').get('2026-10-10').mm, 8);
+  assert.equal(result.warnings.get('a'), undefined);
+});
+test('una apertura vieja de más de 24 h ya cerrada no deja avisos pendientes', () => {
+  const now = at(12) + 5 * 86400000;
+  const result = calculate([e('w', true, 6), e('v', true, 6), { ...e('v', false, 6), id: 'late', occurred_at: new Date(at(6) + 3 * 86400000).toISOString() }], [well, valve], [design], now);
+  assert.equal(result.warnings.get('a'), undefined);
+  assert.equal(Math.round([...result.byLot.get('a').values()].reduce((sum, row) => sum + row.mm, 0)), 48);
+});
