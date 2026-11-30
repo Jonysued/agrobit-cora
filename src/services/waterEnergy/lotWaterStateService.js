@@ -7,6 +7,7 @@ import { soilWaterService, computeProfileConfig, fullProfileDepthCm, DEFAULT_FUL
 import { soilBehaviorService } from './soilBehaviorService';
 import { selectGaritaStation, aggregateGaritaObservations, observationsThroughStationReading, dailyReadingCounts, fillWeatherGaps } from './garitaWeather';
 import { readPages } from '@/lib/readPages';
+import { probeDataWarning } from './engine/probeStatus';
 import { advanceLotCycle, lotCycleLoss } from './soilResponse';
 import { reconstructProfile } from './engine/profileTimeline';
 
@@ -94,6 +95,7 @@ async function loadContext(lots) {
     backend.entities.WeatherStation.list(),
     backend.entities.Lot.list(),
   ]);
+  const probes = await backend.entities.SoilProbe.list();
   // Configuración estática de cada perfil (SIN sonda) — capas cargadas
   // UNA sola vez para todos los perfiles: sin consultas por perfil.
   const layersByProfile = new Map();
@@ -146,7 +148,7 @@ async function loadContext(lots) {
   };
   const [observedIrrigation, devices] = await Promise.all([monitoringService.observed(lots, designs), monitoringService.devices()]);
   programs = assignedPrograms(programs, devices);
-  return { profiles, models, states, configs, garita, observed, programs, designs, allLots, referenceKcCache: new Map(), observedIrrigation };
+  return { profiles, models, states, configs, garita, observed, programs, designs, allLots, probes, referenceKcCache: new Map(), observedIrrigation };
 }
 
 function referenceKc(ctx, model, date) {
@@ -307,6 +309,10 @@ async function computeLot(lot, ctx, withHistory) {
   // pediría agua de más. Mientras Monitoreo no tenga los riegos reales
   // del lote, no se recomiendan horas para él.
   const irrigationWarnings = [...(actualSinceAnchor.warnings.get(lot.id) || [])];
+  // Un lote que depende de una sonda caída no recibe recomendación.
+  const probeId = model?.reference_probe_id || profile.probe_id;
+  const probeWarning = probeId ? probeDataWarning(ctx.probes.find(p => p.id === probeId)) : null;
+  if (probeWarning) irrigationWarnings.push(probeWarning);
   const lastRecorded = [...(ctx.observedIrrigation.byLot.get(lot.id)?.values() || [])]
     .filter(row => row.seconds > 0).map(row => row.date).sort().at(-1) || null;
   const silenceStart = dayAfter(end, -(NO_IRRIGATION_RECORD_DAYS - 1));

@@ -8,6 +8,7 @@ import { energyService } from './energyService';
 import { irrigationRecommendationService } from './irrigationRecommendationService';
 import { lotWaterStateService } from './lotWaterStateService';
 import { runUsefulWaterScenario } from './engine/waterBalanceEngine';
+import { capDailyIrrigation } from './engine/recommendationMath';
 import { advanceLotCycle, lotCycleLoss } from './soilResponse';
 
 // ============================================================
@@ -204,9 +205,11 @@ function buildRow(lot, curve, weatherDays, pumps, tariffs, designs) {
   const scenarioScheduled = runUsefulWaterScenario(curve.currentUsefulMm, config, days, curve.recent_recharge, pendingTodayMm);
   // El escenario y la recomendación comparten los 15 días del pronóstico.
   const canRecommend = !kc_missing && forecast_quality.level !== 'blocked';
-  const { recommendation } = canRecommend
+  const { recommendation: rawRecommendation } = canRecommend
     ? irrigationRecommendationService.withRecommendation(config, lot, curve.currentUsefulMm, days, scenarioScheduled.slice(0, 15), efficiency, curve.recent_recharge, pendingTodayMm)
     : { recommendation: null };
+  // Máximo 24 h de riego por día: el resto se repone en el próximo riego.
+  const recommendation = capDailyIrrigation(rawRecommendation, rateMmH, lot.area_ha);
   // La recomendación también reinicia el ciclo de extracción de la
   // sonda: su curva futura debe aprender del riego que se propone.
   const recommendedByDate = new Map(scheduledByDate);

@@ -1,5 +1,6 @@
 import { allocateTurns, businessDay, turnMembers } from './planning.js';
 const round1 = value => Math.round(value * 10) / 10;
+const MAX_DAILY_MINUTES = 24 * 60;
 const validState = row => row?.forecast_status === 'ok' && row.forecast_quality?.level !== 'blocked' && Number.isFinite(row.state?.available_water_percent);
 const number = value => value.toLocaleString('es-AR', { maximumFractionDigits: 1 });
 
@@ -45,10 +46,13 @@ export function buildTurnRecommendations(devices, rows, today) {
     const recommended = reference.row.recommendation;
     // Una sola duración para todo el turno, incluida la proporción del lote
     // abierta por las válvulas. Dos mitades del mismo lote equivalen al lote completo.
-    const minutes = Math.ceil(recommended.recommended_irrigation_mm / (rate * reference.factor) * 60);
+    // Máximo 24 h por día: si el turno necesita más, se riega el máximo
+    // y el resto se repone en el próximo riego.
+    const neededMinutes = Math.ceil(recommended.recommended_irrigation_mm / (rate * reference.factor) * 60);
+    const minutes = Math.min(neededMinutes, MAX_DAILY_MINUTES);
     const hours = minutes / 60;
     const date = recommended.recommended_start_date;
-    if (hours > 24) base.warnings.push('La duración supera 24 horas. Revisá el diseño de riego y la capacidad del turno antes de programar.');
+    if (neededMinutes > MAX_DAILY_MINUTES) base.warnings.push(`El turno necesitaría ${number(neededMinutes / 60)} h: se recomiendan 24 h (máximo diario) y el resto se repone en el próximo riego.`);
     const impacts = members.map(member => {
       const row = member.row;
       if (!validState(row) || !(row.application_rate_mm_h > 0)) return { ...member, appliedMm: null, excessMm: null };

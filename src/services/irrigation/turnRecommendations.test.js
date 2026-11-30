@@ -74,3 +74,11 @@ test('válvulas duplicadas del mismo sector no convierten medio lote en lote com
   assert.equal(group.members[0].factor,0.5);
   assert.equal(group.recommendation.minutes,480);
 });
+
+test('un turno nunca recomienda más de 24 h en un día', () => {
+  const [group] = buildTurnRecommendations([well(), valve('v1', ['A'])],
+    [row('A', 20, { application_rate_mm_h: 1, recommendation: { recommended_start_date: today, recommended_irrigation_mm: 45 } })], today);
+  assert.equal(group.recommendation.hours, 24);
+  assert.equal(group.recommendation.appliedMm, 24);
+  assert.ok(group.warnings.some(w => w.includes('máximo diario')));
+});

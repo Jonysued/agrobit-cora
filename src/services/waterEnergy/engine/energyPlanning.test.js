@@ -67,6 +67,6 @@ test('plan y energía comparten turnos simultáneos y nunca exceden las horas di
   assert.equal(groups[0].recommendation.start,Date.parse('2026-10-10T02:00:00-03:00'));
   assert.equal(groups[1].recommendation.start,groups[0].recommendation.end);
   const result=service.getRecommendedOverview(groups,window,tariff,pumps);
-  assert.equal(result.pumpStats[0].hours,142); // Available from Oct 10 02:00 to Oct 16 00:00, no duplicate lots.
+  assert.equal(result.pumpStats[0].hours,48); // Each turn is capped at 24 h per day; two turns, no duplicate lots.
   assert.ok(result.pumpStats[0].hours<=168);
 });
