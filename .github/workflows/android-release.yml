@@ -40,9 +40,12 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - uses: android-actions/setup-android@v3
+      # El runner de Ubuntu ya trae el SDK de Android; solo se asegura la versión 36.
       - name: Install Android SDK 36
-        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+        run: |
+          sdkmanager="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin | sort -V | tail -1)/sdkmanager"
+          yes | "$sdkmanager" --licenses > /dev/null || true
+          "$sdkmanager" "platforms;android-36" "build-tools;36.0.0"
       - run: npm ci
       - name: Check, build web assets and sync Android
         run: npm run typecheck && npm run lint && npm test && npm run android:sync
