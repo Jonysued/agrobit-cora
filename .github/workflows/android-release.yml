@@ -1,0 +1,79 @@
+name: Lucient Android release
+
+# Compila el APK de Android con el mismo código publicado en la web y lo
+# firma con el certificado ORIGINAL de Lucient, para que se instale encima
+# de la app existente sin perder datos locales. Se ejecuta al empujar a la
+# rama android-release (o manualmente una vez que este archivo esté en main).
+on:
+  push:
+    branches: [android-release]
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+      VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || 'lucient' }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify signing configuration
+        run: |
+          for name in VITE_SUPABASE_URL VITE_SUPABASE_ANON_KEY ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD; do
+            if [[ -z "${!name}" ]]; then echo "Falta $name (Settings → Secrets and variables → Actions)" >&2; exit 1; fi
+          done
+      - name: Apply reviewed mobile design sources
+        run: |
+          unzip -o lucient-mobile-source.zip
+          rm lucient-mobile-source.zip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK 36
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - run: npm ci
+      - name: Check, build web assets and sync Android
+        run: npm run typecheck && npm run lint && npm test && npm run android:sync
+      - name: Set version
+        id: version
+        run: |
+          code=$((5 + GITHUB_RUN_NUMBER))
+          name="1.0.$((4 + GITHUB_RUN_NUMBER))"
+          sed -i -E "s/versionCode [0-9]+/versionCode $code/; s/versionName \"[^\"]+\"/versionName \"$name\"/" android/app/build.gradle
+          grep -E "versionCode|versionName" android/app/build.gradle
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - name: Build unsigned release APK
+        working-directory: android
+        run: ./gradlew --no-daemon assembleRelease
+      - name: Sign APK with the original Lucient certificate
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/lucient.keystore"
+          unsigned=$(ls android/app/build/outputs/apk/release/*-unsigned.apk | head -1)
+          out="Lucient-${{ steps.version.outputs.name }}.apk"
+          "$tools/zipalign" -p -f 4 "$unsigned" "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" sign --ks "$RUNNER_TEMP/lucient.keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+            --out "$out" "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" verify --verbose --print-certs "$out" | grep -E "Verified|certificate SHA-256"
+          rm -f "$RUNNER_TEMP/lucient.keystore"
+          echo "APK=$out" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lucient-Android-${{ steps.version.outputs.name }}
+          path: ${{ env.APK }}
+          retention-days: 30
