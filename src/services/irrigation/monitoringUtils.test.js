@@ -39,3 +39,36 @@ test('printed QR image decodes to the equipment deep link', async () => {
   const image = new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(pixels, png.width, png.height)));
   assert.equal(new QRCodeReader().decode(image).getText(), qrUrl(token));
 });
+
+test('una válvula abierta con otro pozo muestra con cuál está regando', async () => {
+  const { deviceStatus } = await import('./monitoringUtils.js');
+  const devices = [{ id: 'w2', kind: 'well', name: '2', current_active: false }, { id: 'w1', kind: 'well', name: '1', current_active: true }];
+  const valve = { kind: 'valve', current_active: true, parent_well_id: 'w2', current_supply_well_id: 'w1' };
+  assert.deepEqual(deviceStatus(valve, devices), { color: '#16a34a', label: 'Abierta · regando con Pozo 1', effective: true });
+  assert.equal(deviceStatus({ ...valve, current_supply_well_id: null }, devices).label, 'Abierta · pozo apagado');
+});
+
+test('con el pozo asignado apagado hay que elegir con qué pozo se riega', async () => {
+  const { supplyWellChoice, supplyWellParam } = await import('./monitoringUtils.js');
+  const valve = { kind: 'valve', parent_well_id: 'w2' };
+  const wells = [{ id: 'w2', name: '2', current_active: false }, { id: 'w1', name: '1', current_active: true }, { id: 'w3', name: '3', current_active: false }];
+  const choice = supplyWellChoice(valve, wells);
+  assert.equal(choice.required, true);
+  assert.equal(choice.defaultId, null);
+  assert.deepEqual(choice.options.map(w => w.id), ['w1', 'w2', 'w3']); // encendidos primero
+  assert.equal(supplyWellParam(valve, 'w1'), 'w1');
+  assert.equal(supplyWellParam(valve, 'w2'), null);
+});
+
+test('con el pozo asignado encendido se sugiere ese y no es obligatorio cambiarlo', async () => {
+  const { supplyWellChoice } = await import('./monitoringUtils.js');
+  const choice = supplyWellChoice({ kind: 'valve', parent_well_id: 'w2' }, [{ id: 'w2', name: '2', current_active: true }, { id: 'w1', name: '1', current_active: true }]);
+  assert.equal(choice.required, false);
+  assert.equal(choice.defaultId, 'w2');
+});
+
+test('un pozo o un QR sin verificar no preguntan nada', async () => {
+  const { supplyWellChoice } = await import('./monitoringUtils.js');
+  assert.equal(supplyWellChoice({ kind: 'well' }, [{ id: 'w1' }]).ask, false);
+  assert.equal(supplyWellChoice({ kind: 'valve', parent_well_id: 'w2' }, []).ask, false);
+});

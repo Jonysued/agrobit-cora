@@ -4,8 +4,9 @@ export function deviceStatus(device, devices) {
   if (device.current_active == null) return { color: '#64748b', label: 'Sin registro', effective: false };
   if (!device.current_active) return { color: '#dc2626', label: stateLabel(device), effective: false };
   if (device.kind === 'well') return { color: '#16a34a', label: 'Encendido', effective: true };
-  const well = devices.find(d => d.id === device.parent_well_id);
-  if (well?.current_active === true) return { color: '#16a34a', label: 'Abierta · regando', effective: true };
+  const well = devices.find(d => d.id === (device.current_supply_well_id || device.parent_well_id));
+  const via = device.current_supply_well_id && well ? ` con Pozo ${well.name}` : '';
+  if (well?.current_active === true) return { color: '#16a34a', label: `Abierta · regando${via}`, effective: true };
   return { color: '#f97316', label: well?.current_active === false ? 'Abierta · pozo apagado' : 'Abierta · pozo sin registro', effective: false };
 }
 export function duration(seconds) {
@@ -31,3 +32,18 @@ export function liveSessionSeconds(session, device, devices, now = Date.now()) {
     effective: Number(session.effective_seconds) + (deviceStatus(device, devices).effective ? elapsed : 0),
   };
 }
+
+// Al abrir una válvula se pregunta con qué pozo se riega cuando su pozo
+// asignado no figura encendido (roto o sin registro). Si está encendido,
+// se sugiere el asignado y se puede cambiar.
+export function supplyWellChoice(device, wells = []) {
+  const list = (wells || []).filter(w => w?.id).map(w => ({ ...w, assigned: w.id === device?.parent_well_id }));
+  if (device?.kind !== 'valve' || !list.length) return { ask: false, required: false, defaultId: null, options: [] };
+  const assigned = list.find(w => w.assigned) || null;
+  const options = [...list].sort((a, b) => Number(b.current_active === true) - Number(a.current_active === true)
+    || Number(b.assigned) - Number(a.assigned) || String(a.name).localeCompare(String(b.name), undefined, { numeric: true }));
+  const assignedOn = assigned?.current_active === true;
+  return { ask: true, required: !assignedOn, defaultId: assignedOn ? assigned.id : null, assigned, options };
+}
+// El pozo asignado no se envía: equivale a no indicar nada.
+export const supplyWellParam = (device, wellId) => wellId && wellId !== device?.parent_well_id ? wellId : null;

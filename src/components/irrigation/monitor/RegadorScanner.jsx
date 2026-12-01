@@ -3,7 +3,8 @@ import React, { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/lib/AuthContext';
 import { monitoringService } from '@/services/irrigation/monitoringService';
-import { parseQr, stateLabel } from '@/services/irrigation/monitoringUtils';
+import { parseQr, stateLabel, supplyWellChoice, supplyWellParam } from '@/services/irrigation/monitoringUtils';
+import SupplyWellPicker from './SupplyWellPicker';
 import { QrScanner } from './QrTools';
 
 export default function RegadorScanner({ token, onSelectToken }) {
@@ -36,7 +37,7 @@ export default function RegadorScanner({ token, onSelectToken }) {
     if (!confirm || !device || busy) return;
     setBusy(true); setError('');
     try {
-      const saved = await monitoringService.scannedAction(validToken, confirm.active, confirm.requestId);
+      const saved = await monitoringService.scannedAction(validToken, confirm.active, confirm.requestId, confirm.active ? supplyWellParam(device, confirm.supplyWellId) : null);
       setConfirm(null); setNotice(saved._offline_pending ? 'Cambio guardado en este teléfono. Pendiente de sincronizar.' : 'Cambio de estado sincronizado.');
       await query.refetch();
     } catch (e) { setError(e.message); } finally { setBusy(false); }
@@ -55,10 +56,11 @@ export default function RegadorScanner({ token, onSelectToken }) {
         <h2 className="break-words text-2xl font-bold">{device.name}</h2>
         {device._offline_unverified && <p className="text-sm text-amber-800">Este QR aún no fue verificado en este teléfono. Confirmá el estado del equipo cuya etiqueta escaneaste; el servidor validará el QR al sincronizar.</p>}
         <p className={`rounded-xl p-4 text-lg font-bold ${device.current_active ? 'bg-emerald-50 text-emerald-900' : 'bg-slate-100 text-slate-800'}`}>{device._offline_pending ? 'Estado guardado en este teléfono' : !online ? 'Último estado descargado' : 'Estado'}: {device.kind ? stateLabel(device) : device.current_active == null ? 'Sin verificar' : device.current_active ? 'Encendido / abierta' : 'Apagado / cerrada'}</p>
-        <div className="grid grid-cols-2 gap-3">{[true, false].map(active => <button key={String(active)} disabled={busy || !!query.error || !!confirm || device.current_active === active} onClick={() => { setError(''); setNotice(''); setConfirm({ active, requestId: crypto.randomUUID() }); }} className={`min-h-20 rounded-2xl px-3 py-4 text-lg font-bold text-white disabled:opacity-35 ${active ? 'bg-green-600' : 'bg-red-600'}`}>{device.kind === 'well' ? (active ? 'Encender' : 'Apagar') : device.kind === 'valve' ? (active ? 'Abrir' : 'Cerrar') : active ? 'Encender / abrir' : 'Apagar / cerrar'}</button>)}</div>
+        <div className="grid grid-cols-2 gap-3">{[true, false].map(active => <button key={String(active)} disabled={busy || !!query.error || !!confirm || device.current_active === active} onClick={() => { setError(''); setNotice(''); setConfirm({ active, requestId: crypto.randomUUID(), supplyWellId: active ? supplyWellChoice(device, device.farm_wells).defaultId : null }); }} className={`min-h-20 rounded-2xl px-3 py-4 text-lg font-bold text-white disabled:opacity-35 ${active ? 'bg-green-600' : 'bg-red-600'}`}>{device.kind === 'well' ? (active ? 'Encender' : 'Apagar') : device.kind === 'valve' ? (active ? 'Abrir' : 'Cerrar') : active ? 'Encender / abrir' : 'Apagar / cerrar'}</button>)}</div>
         {confirm && <div className="space-y-3 border-t pt-4">
           <p>Confirmar: <b>{device.kind ? stateLabel(device, confirm.active) : confirm.active ? 'Encendido / abierta' : 'Apagado / cerrada'}</b> · {device.name}</p>
-          <button disabled={busy} onClick={act} className="min-h-16 w-full rounded-xl bg-emerald-900 py-4 text-lg font-bold text-white disabled:opacity-35">{busy ? 'Guardando…' : 'Confirmar cambio'}</button>
+          {confirm.active && <SupplyWellPicker large choice={supplyWellChoice(device, device.farm_wells)} value={confirm.supplyWellId} onChange={id => setConfirm(c => ({ ...c, supplyWellId: id }))} />}
+          <button disabled={busy || (confirm.active && supplyWellChoice(device, device.farm_wells).required && !confirm.supplyWellId)} onClick={act} className="min-h-16 w-full rounded-xl bg-emerald-900 py-4 text-lg font-bold text-white disabled:opacity-35">{busy ? 'Guardando…' : 'Confirmar cambio'}</button>
           <button disabled={busy} onClick={() => { setConfirm(null); setError(''); }} className="min-h-12 w-full rounded-xl border py-3 text-sm font-semibold">Cancelar</button>
         </div>}
       </div>}

@@ -47,8 +47,8 @@ export const monitoringService = {
       return devices?.[0] || null;
     });
   },
-  async scannedAction(token, active, requestId) {
-    return offlineIrrigationAction(null, active, requestId, new Date().toISOString(), token);
+  async scannedAction(token, active, requestId, supplyWellId = null) {
+    return offlineIrrigationAction(null, active, requestId, new Date().toISOString(), token, supplyWellId);
   },
   async devices() {
     return irrigationDevices(async () => unwrap(await supabase.from('irrigation_devices').select('*').order('farm').order('kind').order('name')) || []);
@@ -72,11 +72,11 @@ export const monitoringService = {
     const saved = unwrap(await supabase.from('irrigation_devices').insert(payload).select().single());
     window.dispatchEvent(new Event('lucient:data-mutated')); return saved;
   },
-  async action(deviceId, active, requestId) {
+  async action(deviceId, active, requestId, supplyWellId = null) {
     const occurredAt = new Date().toISOString();
-    if (!isOnline() || (await pendingOperations()).length) return offlineIrrigationAction(deviceId, active, requestId, occurredAt);
-    const result = await supabase.rpc('record_irrigation_action', { p_device_id: deviceId, p_active: active, p_request_id: requestId });
-    if (result.error && networkFailure(result.error)) return offlineIrrigationAction(deviceId, active, requestId, occurredAt);
+    if (!isOnline() || (await pendingOperations()).length) return offlineIrrigationAction(deviceId, active, requestId, occurredAt, undefined, supplyWellId);
+    const result = await supabase.rpc('record_irrigation_action', { p_device_id: deviceId, p_active: active, p_request_id: requestId, ...(supplyWellId ? { p_supply_well_id: supplyWellId } : {}) });
+    if (result.error && networkFailure(result.error)) return offlineIrrigationAction(deviceId, active, requestId, occurredAt, undefined, supplyWellId);
     const event = unwrap(result);
     window.dispatchEvent(new Event('lucient:data-mutated'));
     return event;
@@ -86,7 +86,7 @@ export const monitoringService = {
       .gte('occurred_at', from).order('occurred_at', { ascending: false }).order('sequence', { ascending: false }).range(offset, offset + 49);
     const days = Math.round((Date.now() - Date.parse(from)) / 86400000);
     const events = await snapshot(`irrigation-events:${deviceId}:${days}:${offset}`, async () => unwrap(await query) || []);
-    const pending = offset ? [] : (await pendingOperations()).filter(op => op.kind === 'irrigation' && op.id === deviceId && op.occurred_at >= from).map(op => ({ id: op.requestId, active: op.active, occurred_at: op.occurred_at, actor_name: 'Este dispositivo · pendiente', _offline_pending: true }));
+    const pending = offset ? [] : (await pendingOperations()).filter(op => op.kind === 'irrigation' && op.id === deviceId && op.occurred_at >= from).map(op => ({ id: op.requestId, active: op.active, occurred_at: op.occurred_at, supply_well_id: op.supplyWellId || null, actor_name: 'Este dispositivo · pendiente', _offline_pending: true }));
     return [...pending.reverse(), ...events];
   },
   async sessions(deviceId, from, offset = 0) {

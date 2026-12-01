@@ -89,3 +89,11 @@ test('una apertura vieja de más de 24 h ya cerrada no deja avisos pendientes', 
   assert.equal(result.warnings.get('a'), undefined);
   assert.equal(Math.round([...result.byLot.get('a').values()].reduce((sum, row) => sum + row.mm, 0)), 48);
 });
+test('una válvula regada desde otro pozo cuenta con los horarios de ese pozo', () => {
+  const backup = { id: 'w2', kind: 'well', pump_id: 'p2' };
+  const events = [e('w2', true, 6), { ...e('v', true, 6), supply_well_id: 'w2' }, e('v', false, 10), e('w2', false, 10)];
+  const result = calculate(events, [well, backup, valve]);
+  assert.equal(result.byLot.get('a').get('2026-10-10').mm, 8); // 4 h × 2 mm/h con el pozo w2
+  // Sin indicar el pozo, el asignado (w) nunca se prendió: no cuenta riego.
+  assert.equal(calculate([e('w2', true, 6), e('v', true, 6), e('v', false, 10)], [well, backup, valve]).byLot.size, 0);
+});

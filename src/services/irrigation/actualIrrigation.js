@@ -24,11 +24,11 @@ export function activeIntervals(events, now) {
   for (const event of ordered) {
     const previous = states.get(event.device_id);
     if (previous?.active === event.active) continue;
-    if (previous?.active) result.push({ deviceId: event.device_id, eventId: previous.id,
+    if (previous?.active) result.push({ deviceId: event.device_id, eventId: previous.id, supplyWellId: previous.supply_well_id || null,
       start: Date.parse(previous.occurred_at), end: Date.parse(event.occurred_at), open: false });
     states.set(event.device_id, event);
   }
-  for (const [deviceId, event] of states) if (event.active) result.push({ deviceId, eventId: event.id,
+  for (const [deviceId, event] of states) if (event.active) result.push({ deviceId, eventId: event.id, supplyWellId: event.supply_well_id || null,
     start: Date.parse(event.occurred_at), end: now, open: true });
   return result.filter(i => i.end > i.start);
 }
@@ -53,7 +53,10 @@ export function observedIrrigation(devices, events, lots, designs, now = Date.no
       // Solo una válvula que sigue abierta pide acción (y pausa el lote).
       if (capped && raw.open) for (const lotId of valve.lot_ids || []) warn(lotId,
         'válvula abierta hace más de 24 h sin cierre registrado: se cuentan solo 24 h de riego; registrá el cierre en Monitoreo de riegos');
-      for (const w of intervals.filter(i => i.deviceId === valve.parent_well_id)) {
+      // Con el pozo asignado roto, el regador indica al abrir desde qué
+      // pozo riega: el riego se cruza con ESE pozo.
+      const supplyWellId = raw.supplyWellId || valve.parent_well_id;
+      for (const w of intervals.filter(i => i.deviceId === supplyWellId)) {
         const start = Math.max(v.start, w.start, from), end = Math.min(v.end, w.end);
         if (end <= start) continue;
         for (const lotId of valve.lot_ids || []) {

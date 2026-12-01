@@ -142,9 +142,9 @@ export async function entityWrite(table, operation, id, payload = {}) {
   if (!saved.pending) { const actual = (await get(`${scope()}:entity:${table}:all`) || []).find(row => row.id === recordId); if (actual) return actual; }
   return { ...before, ...data, id: recordId, created_date: before?.created_date || new Date().toISOString(), _offline_pending: saved.pending };
 }
-export async function offlineIrrigationAction(deviceId, active, requestId, occurred_at = new Date().toISOString(), qrToken) {
-  const saved = await saveOfflineOperation({ kind: 'irrigation', id: deviceId, qrToken, active, requestId, occurred_at });
-  return { id: requestId, device_id: deviceId, active, occurred_at, actor_id: profile.id, actor_name: profile.full_name || profile.email, _offline_pending: saved.pending, occurrence_source: 'device' };
+export async function offlineIrrigationAction(deviceId, active, requestId, occurred_at = new Date().toISOString(), qrToken, supplyWellId = null) {
+  const saved = await saveOfflineOperation({ kind: 'irrigation', id: deviceId, qrToken, active, requestId, occurred_at, ...(supplyWellId ? { supplyWellId } : {}) });
+  return { id: requestId, device_id: deviceId, active, occurred_at, supply_well_id: supplyWellId, actor_id: profile.id, actor_name: profile.full_name || profile.email, _offline_pending: saved.pending, occurrence_source: 'device' };
 }
 export async function scannedIrrigationDevice(token, load) {
   let device;
@@ -156,12 +156,12 @@ export async function scannedIrrigationDevice(token, load) {
   }
   if (!device) return null;
   const last = (await pendingOperations()).filter(op => op.kind === 'irrigation' && (op.qrToken === token || device.id && op.id === device.id)).at(-1);
-  return last ? { ...device, current_active: last.active, _offline_pending: true } : device;
+  return last ? { ...device, current_active: last.active, current_supply_well_id: last.active ? last.supplyWellId || null : null, _offline_pending: true } : device;
 }
 export async function irrigationDevices(load) {
   const devices = await snapshot('irrigation-devices', load);
   const pending = await pendingOperations();
-  return devices.map(d => { const changes = pending.filter(op => op.kind === 'irrigation' && op.id === d.id); const last = changes.at(-1); return last ? { ...d, current_active: last.active, state_since: last.occurred_at, _offline_pending: true } : d; });
+  return devices.map(d => { const changes = pending.filter(op => op.kind === 'irrigation' && op.id === d.id); const last = changes.at(-1); return last ? { ...d, current_active: last.active, state_since: last.occurred_at, current_supply_well_id: last.active ? last.supplyWellId || null : null, _offline_pending: true } : d; });
 }
 export async function queueFile(path, file) {
   if (profile?.role !== 'admin') throw new Error('Solo un administrador puede cargar archivos.');
@@ -195,9 +195,12 @@ export async function flushOffline() {
             if (profile?.id !== owner) break;
             await put(`${scope()}:scanned-device:${op.qrToken}`, device);
           }
+          // El pozo elegido solo viaja si se indicó: los registros guardados
+          // por versiones anteriores se sincronizan igual que antes.
+          const supply = op.supplyWellId ? { p_supply_well_id: op.supplyWellId } : {};
           result = op.qrToken
-            ? await client.rpc('record_irrigation_qr_action', { p_token: op.qrToken, p_active: op.active, p_request_id: op.requestId, p_occurred_at: op.occurred_at })
-            : await client.rpc('record_irrigation_offline_action', { p_device_id: deviceId, p_active: op.active, p_request_id: op.requestId, p_occurred_at: op.occurred_at });
+            ? await client.rpc('record_irrigation_qr_action', { p_token: op.qrToken, p_active: op.active, p_request_id: op.requestId, p_occurred_at: op.occurred_at, ...supply })
+            : await client.rpc('record_irrigation_offline_action', { p_device_id: deviceId, p_active: op.active, p_request_id: op.requestId, p_occurred_at: op.occurred_at, ...supply });
         }
         else if (op.kind === 'file') {
           result = await client.storage.from('documents').upload(op.path, op.file, { contentType: op.file.type || undefined, upsert: false });
