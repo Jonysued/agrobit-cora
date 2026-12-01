@@ -1,0 +1,3 @@
+version=1.0.7
+versionCode=8
+commit=ebbf9b7538c88fae695081768ffae9dfe0f51f17
