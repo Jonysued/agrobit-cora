@@ -146,8 +146,8 @@ begin
     round((x.post_mm - x.before_mm)::numeric, 1),
     round(x.root_change::numeric, 1), round(x.below_change::numeric, 1),
     x.root_cm, x.wetting_cm, x.depths,
-    round(coalesce(nullif(x.hours, 0), x.valve_hours, 0)::numeric, 2),
-    round((coalesce(nullif(x.hours, 0), x.valve_hours) * x.rate)::numeric, 1),
+    round((case when x.hours > 0.25 then x.hours else coalesce(x.valve_hours, 0) end)::numeric, 2),
+    round(((case when x.hours > 0.25 then x.hours else x.valve_hours end) * x.rate)::numeric, 1),
     round(coalesce(x.rain, 0)::numeric, 1),
     case when coalesce(x.hours, 0) > 0.25 and coalesce(x.rain, 0) >= 2 then 'riego y lluvia'
          when coalesce(x.hours, 0) > 0.25 then 'riego'
