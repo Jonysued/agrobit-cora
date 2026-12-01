@@ -10,6 +10,7 @@ import { soilWaterService, CONFIG_LABELS } from '@/services/waterEnergy';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { MobilePage, mobileNumber } from '@/components/mobile/MobileUI';
 import { MobileDisclosure } from '@/components/mobile/MobileUI';
+import LearnedScaleCard from '@/components/waterEnergy/LearnedScaleCard';
 
 const SOURCE_LABEL = { LIVE: 'Lectura remota', CSV: 'Importado CSV', MANUAL: 'Manual', DEMO: 'Demo' };
 const CHARTS = [
@@ -55,7 +56,7 @@ function ChartContent({ id, data, range, compact }) {
   const typed = type => measurementChannels.filter(channel => channel.sensor_type === type);
   if (id === 'moisture') return <MoistureLines readings={data.readings} channels={data.channels} events={data.events} range={range} compact={compact} height={height} />;
   if (id === 'stacked') return <MoistureLines readings={data.readings} channels={data.channels} range={range} compact={compact} stacked height={height} />;
-  if (id === 'profile') return <WaterSumChart history={data.history} range={range} compact={compact} height={height} recharge={data.recharge_storage_mm} target={data.target_storage_mm} capacity={data.field_capacity_storage_mm} />;
+  if (id === 'profile') return <WaterSumChart history={data.history} range={range} compact={compact} height={height} recharge={data.recharge_storage_mm} target={data.target_storage_mm} capacity={data.field_capacity_storage_mm} learnedFull={data.learned_scale?.fullMm} learnedRefill={data.learned_scale?.refillMm} />;
   if (id === 'root') return <WaterSumChart history={data.history} range={range} compact={compact} height={height} mode="root" recharge={data.recharge_threshold_mm} target={data.target_water_mm} capacity={data.total_available_water_capacity_mm} />;
   if (id === 'temperature') {
     const channels = typed('soil_temperature');
@@ -73,6 +74,7 @@ function ProbeDashboard({ data, openChart }) {
   return (
     <>
       <Summary data={data} />
+      {data.configuration_status !== 'unlinked' || data.learned_scale ? <LearnedScaleCard scale={data.learned_scale} configured={data} /> : null}
       <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
         {CHARTS.filter(chart => data.configuration_status !== 'unlinked' || chart.id !== 'root').map(chart => {
           const allChannels = data.measurement_channels || [];
@@ -173,7 +175,7 @@ export default function WaterEnergySoilPoint({ embedded = false, probeIdProp }) 
   if (!data) return err ? <div className="p-6 text-sm text-slate-500">No se pudo cargar la sonda. <button onClick={()=>query.refetch()}>Reintentar</button></div> : <LoadingState />;
   const missingText = (data.missing_configuration || []).map(k => CONFIG_LABELS[k] || k).join(', ');
   const setChart = id => { const next = new URLSearchParams(searchParams); if (id) next.set("grafico", id); else next.delete("grafico"); setSearchParams(next); };
-  if (mobile) return <MobilePage title={`Sonda ${data.probe?.name||''}`} subtitle={`Última lectura: ${data.lastReadingAt?new Date(data.lastReadingAt).toLocaleString('es-AR',{timeZone:'America/Argentina/Buenos_Aires'}):'Sin lectura'}`} back={{to:'/riego?tab=sensores',label:'Sensores'}}>{query.isError&&<p role="alert" className="mobile-note">No se pudo cargar el historial. <button onClick={()=>query.refetch()}>Reintentar</button></p>}{data.missing?<p className="mobile-note">{data.missing}</p>:<><div className="mobile-card"><p className="mobile-kicker">Perfil medido</p><div className="mobile-value">{mobileNumber(data.total_profile_water_mm)} <small>mm</small></div><p className="mobile-muted">Variación 24 h: {mobileNumber(dayChange(data.history))} mm</p><ChartContent id="profile" data={data} range="30d" compact/></div>{data.configuration_status==='incomplete'&&<p className="mobile-note">Configuración incompleta: {missingText}.</p>}{data.coverage_status==='partial'&&<p className="mobile-note">Cobertura parcial: mide hasta {data.measured_profile_depth_cm} de los {data.root_zone_depth_cm} cm configurados.</p>}<MobileDisclosure title="Lecturas por profundidad"><ChartContent id="moisture" data={data} range="30d" compact/></MobileDisclosure><MobileDisclosure title="Otros gráficos"><ProbeDashboard data={data} openChart={setChart}/></MobileDisclosure>{validChart&&<ProbeChartDetail data={data} chartId={chartId} setChartId={setChart} range={range} setRange={setRange} loading={data.history_days < historyDays}/>}</>}</MobilePage>;
+  if (mobile) return <MobilePage title={`Sonda ${data.probe?.name||''}`} subtitle={`Última lectura: ${data.lastReadingAt?new Date(data.lastReadingAt).toLocaleString('es-AR',{timeZone:'America/Argentina/Buenos_Aires'}):'Sin lectura'}`} back={{to:'/riego?tab=sensores',label:'Sensores'}}>{query.isError&&<p role="alert" className="mobile-note">No se pudo cargar el historial. <button onClick={()=>query.refetch()}>Reintentar</button></p>}{data.missing?<p className="mobile-note">{data.missing}</p>:<><div className="mobile-card"><p className="mobile-kicker">Perfil medido</p><div className="mobile-value">{mobileNumber(data.total_profile_water_mm)} <small>mm</small></div><p className="mobile-muted">Variación 24 h: {mobileNumber(dayChange(data.history))} mm</p><ChartContent id="profile" data={data} range="30d" compact/></div><LearnedScaleCard scale={data.learned_scale} configured={data} compact/>{data.configuration_status==='incomplete'&&<p className="mobile-note">Configuración incompleta: {missingText}.</p>}{data.coverage_status==='partial'&&<p className="mobile-note">Cobertura parcial: mide hasta {data.measured_profile_depth_cm} de los {data.root_zone_depth_cm} cm configurados.</p>}<MobileDisclosure title="Lecturas por profundidad"><ChartContent id="moisture" data={data} range="30d" compact/></MobileDisclosure><MobileDisclosure title="Otros gráficos"><ProbeDashboard data={data} openChart={setChart}/></MobileDisclosure>{validChart&&<ProbeChartDetail data={data} chartId={chartId} setChartId={setChart} range={range} setRange={setRange} loading={data.history_days < historyDays}/>}</>}</MobilePage>;
 
   return (
     <div className={embedded ? 'space-y-5' : `mx-auto space-y-5 p-4 md:p-6 ${validChart ? 'max-w-[1600px]' : 'max-w-[1500px]'}`} >

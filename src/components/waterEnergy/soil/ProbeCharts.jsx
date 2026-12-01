@@ -81,13 +81,13 @@ export function MoistureLines({ readings, channels, events, range = '30d', heigh
   );
 }
 
-export function WaterSumChart({ history, range = '30d', height = 270, compact = false, mode = 'profile', recharge, target, capacity }) {
+export function WaterSumChart({ history, range = '30d', height = 270, compact = false, mode = 'profile', recharge, target, capacity, learnedFull, learnedRefill }) {
   const data = useMemo(() => {
     const from = fromFor(range);
     return (history || []).filter(h => h.t >= from).map(h => ({ t: h.t, value: mode === 'root' ? h.mm : h.profile }));
   }, [history, range, mode]);
   const values = data.map(d => d.value).filter(Number.isFinite);
-  const refs = [recharge, target, capacity].filter(Number.isFinite);
+  const refs = [recharge, target, capacity, learnedFull, learnedRefill].filter(Number.isFinite);
   const min = Math.min(...values, ...refs);
   const max = Math.max(...values, ...refs);
   const span = Number.isFinite(max - min) ? Math.max(max - min, 10) : 10;
@@ -102,9 +102,11 @@ export function WaterSumChart({ history, range = '30d', height = 270, compact = 
         <YAxis domain={domain} width={compact ? 38 : 56} tick={{ fontSize: compact ? 9 : 11 }} stroke="#8a938d" unit=" mm" />
         {!compact && <Tooltip labelFormatter={fmtTip} formatter={v => [`${Number(v).toFixed(1)} mm`, mode === 'root' ? 'Agua útil' : 'Suma del perfil']} />}
         {Number.isFinite(recharge) && Number.isFinite(target) && <ReferenceArea y1={recharge} y2={target} fill="#7fcdb2" fillOpacity={0.17} strokeOpacity={0} />}
-        {Number.isFinite(capacity) && <ReferenceLine y={capacity} stroke="#24a6d5" strokeDasharray="3 4" label={compact ? undefined : { value: 'Lleno', position: 'insideTopRight', fill: '#1683ad', fontSize: 10 }} />}
-        {Number.isFinite(recharge) && <ReferenceLine y={recharge} stroke="#ed2f70" strokeDasharray="3 4" label={compact ? undefined : { value: 'Recarga', position: 'insideBottomRight', fill: '#c31b57', fontSize: 10 }} />}
+        {Number.isFinite(capacity) && <ReferenceLine y={capacity} stroke="#24a6d5" strokeDasharray="3 4" label={compact ? undefined : { value: Number.isFinite(learnedFull) ? 'Lleno configurado' : 'Lleno', position: 'insideTopRight', fill: '#1683ad', fontSize: 10 }} />}
+        {Number.isFinite(recharge) && <ReferenceLine y={recharge} stroke="#ed2f70" strokeDasharray="3 4" label={compact ? undefined : { value: Number.isFinite(learnedRefill) ? 'Recarga configurada' : 'Recarga', position: 'insideBottomRight', fill: '#c31b57', fontSize: 10 }} />}
         {Number.isFinite(target) && <ReferenceLine y={target} stroke="#438d62" strokeDasharray="5 4" label={compact ? undefined : { value: 'Objetivo', position: 'insideTopRight', fill: '#34704e', fontSize: 10 }} />}
+        {Number.isFinite(learnedFull) && <ReferenceLine y={learnedFull} stroke="#4f46e5" strokeWidth={1.5} label={compact ? undefined : { value: 'Lleno aprendido', position: 'insideTopLeft', fill: '#4338ca', fontSize: 10 }} />}
+        {Number.isFinite(learnedRefill) && <ReferenceLine y={learnedRefill} stroke="#9333ea" strokeWidth={1.5} label={compact ? undefined : { value: 'Recarga aprendida', position: 'insideBottomLeft', fill: '#7e22ce', fontSize: 10 }} />}
         <Area dataKey="value" stroke="#151918" strokeWidth={compact ? 1.8 : 2.3} fill="#d9eee7" fillOpacity={0.55} dot={false} connectNulls isAnimationActive={false} />
       </AreaChart>
     </ResponsiveContainer>

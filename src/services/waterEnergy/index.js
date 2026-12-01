@@ -14,4 +14,4 @@ export { lotWaterStateService } from './lotWaterStateService';
 export { weatherService } from './weatherService';
 export { irrigationRecommendationService } from './irrigationRecommendationService';
 export { energyService } from './energyService';
-export { runUsefulWaterScenario, stepUsefulWaterDay } from './engine/waterBalanceEngine';
+export { runUsefulWaterScenario, stepUsefulWaterDay } from './engine/waterBalanceEngine';export { learnedScale, modelForProbe } from './engine/learnedSetPoints';

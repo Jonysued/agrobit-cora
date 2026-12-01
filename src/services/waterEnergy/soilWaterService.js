@@ -3,6 +3,7 @@ import { backend } from '@/api/backendClient';
 import { sensorService } from './sensorService';
 import { selectGaritaStation, aggregateGaritaObservations } from './garitaWeather';
 import { measuredProbeProfile } from './engine/measuredProbeProfile';
+import { learnedScale, modelForProbe } from './engine/learnedSetPoints';
 
 // ============================================================
 // soilWaterService — CÁLCULO DEL ESTADO HÍDRICO ACTUAL del perfil
@@ -559,6 +560,12 @@ export const soilWaterService = {
     ]);
     const probe = probes.find(p => p.id === probeId);
     if (!probe) return null;
+    // Escala aprendida de la sonda (lleno/recarga, como CropX) para
+    // compararla con los umbrales configurados del perfil.
+    const scaleModel = modelForProbe(models, probe.id);
+    const withScale = result => result && !result.missing
+      ? { ...result, learned_scale: learnedScale(scaleModel, { currentMm: result.total_profile_water_mm, currentAt: result.lastReadingAt }) }
+      : result;
     const lot = linkedLotsFor(probe, lots, profiles, models)[0] || null;
     const [allChannels, readings] = await Promise.all([
       sensorService.getAllProbeChannels(probe.id),
@@ -573,16 +580,16 @@ export const soilWaterService = {
     }
     if (!lot) {
       if (!readings.length) return { probe, lot: null, missing: 'Sin lecturas — sincronizá la sonda en Configuración → Sensores.' };
-      return { ...unlinkedProbeState(probe, channels, readings), channels, measurement_channels: allChannels, readings, events: { irrigation: [], rain: [] } };
+      return withScale({ ...unlinkedProbeState(probe, channels, readings), channels, measurement_channels: allChannels, readings, events: { irrigation: [], rain: [] } });
     }
     const profile = profiles.find(p => p.lot_id === lot.id) || null;
     const state = await buildState(profile, channels, readings);
     const history = state._model ? usefulWaterSeries(readings, channels, state._model) : [];
 
-    if (latestOnly) return {
+    if (latestOnly) return withScale({
       probe, lot, channels, measurement_channels: allChannels, readings,
       profile, ...state, history: [], events: { irrigation: [], rain: [] },
-    };
+    });
 
     // La calibración usa el mismo riego observado que el balance. Incluye
     // fechas sin mm calculables para excluirlas de días de secado.
@@ -602,7 +609,7 @@ export const soilWaterService = {
       .map(([date, value]) => ({ date, mm: value.rain }))
       .sort((a, b) => a.date.localeCompare(b.date));
 
-    return {
+    return withScale({
       probe,
       lot,
       channels,
@@ -612,7 +619,7 @@ export const soilWaterService = {
       ...state,
       history,
       events: { irrigation: irrigationEvents, rain: rainEvents },
-    };
+    });
   },
 
   // El ESTADO HÍDRICO DE UN LOTE vive EXCLUSIVAMENTE en
