@@ -13,6 +13,8 @@ export default function RegadorScanner({ token, onSelectToken }) {
   const [confirm, setConfirm] = useState(null), [busy, setBusy] = useState(false);
   const [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [online, setOnline] = useState(isOnline());
+  // Pozo con el que se va a regar: se elige ANTES de abrir la válvula.
+  const [supplyWellId, setSupplyWellId] = useState(null);
   const validToken = token ? parseQr(token) : null;
   const query = useQuery({
     queryKey: ['irrigation-scanned-device', user?.id, user?.role, validToken],
@@ -21,6 +23,10 @@ export default function RegadorScanner({ token, onSelectToken }) {
     refetchInterval: 15000,
   });
   const device = query.data;
+  const wellChoice = device ? supplyWellChoice(device, device.farm_wells) : null;
+  const askWell = !!wellChoice?.ask && device.current_active !== true;
+  const chosenWell = wellChoice?.options.find(w => w.id === supplyWellId) || null;
+  const wellLabel = w => /^\d+$/.test(String(w.name)) ? `Pozo ${w.name}` : w.name;
   useEffect(() => {
     const update = () => setOnline(isOnline());
     window.addEventListener('online', update); window.addEventListener('offline', update);
@@ -32,13 +38,15 @@ export default function RegadorScanner({ token, onSelectToken }) {
     window.addEventListener('lucient:offline-synced', update);
     return () => { window.removeEventListener('lucient:data-mutated', update); window.removeEventListener('lucient:offline-synced', update); };
   }, [client]);
-  useEffect(() => { setConfirm(null); setError(''); setNotice(''); }, [token]);
+  useEffect(() => { setConfirm(null); setError(''); setNotice(''); setSupplyWellId(null); }, [token]);
+  // Al leer la válvula se sugiere el pozo asignado si está encendido.
+  useEffect(() => { if (wellChoice?.defaultId && supplyWellId == null) setSupplyWellId(wellChoice.defaultId); }, [device?.id, wellChoice?.defaultId, supplyWellId]);
   const act = async () => {
     if (!confirm || !device || busy) return;
     setBusy(true); setError('');
     try {
       const saved = await monitoringService.scannedAction(validToken, confirm.active, confirm.requestId, confirm.active ? supplyWellParam(device, confirm.supplyWellId) : null);
-      setConfirm(null); setNotice(saved._offline_pending ? 'Cambio guardado en este teléfono. Pendiente de sincronizar.' : 'Cambio de estado sincronizado.');
+      setConfirm(null); setSupplyWellId(null); setNotice(saved._offline_pending ? 'Cambio guardado en este teléfono. Pendiente de sincronizar.' : 'Cambio de estado sincronizado.');
       await query.refetch();
     } catch (e) { setError(e.message); } finally { setBusy(false); }
   };
@@ -56,11 +64,12 @@ export default function RegadorScanner({ token, onSelectToken }) {
         <h2 className="break-words text-2xl font-bold">{device.name}</h2>
         {device._offline_unverified && <p className="text-sm text-amber-800">Este QR aún no fue verificado en este teléfono. Confirmá el estado del equipo cuya etiqueta escaneaste; el servidor validará el QR al sincronizar.</p>}
         <p className={`rounded-xl p-4 text-lg font-bold ${device.current_active ? 'bg-emerald-50 text-emerald-900' : 'bg-slate-100 text-slate-800'}`}>{device._offline_pending ? 'Estado guardado en este teléfono' : !online ? 'Último estado descargado' : 'Estado'}: {device.kind ? stateLabel(device) : device.current_active == null ? 'Sin verificar' : device.current_active ? 'Encendido / abierta' : 'Apagado / cerrada'}</p>
-        <div className="grid grid-cols-2 gap-3">{[true, false].map(active => <button key={String(active)} disabled={busy || !!query.error || !!confirm || device.current_active === active} onClick={() => { setError(''); setNotice(''); setConfirm({ active, requestId: crypto.randomUUID(), supplyWellId: active ? supplyWellChoice(device, device.farm_wells).defaultId : null }); }} className={`min-h-20 rounded-2xl px-3 py-4 text-lg font-bold text-white disabled:opacity-35 ${active ? 'bg-green-600' : 'bg-red-600'}`}>{device.kind === 'well' ? (active ? 'Encender' : 'Apagar') : device.kind === 'valve' ? (active ? 'Abrir' : 'Cerrar') : active ? 'Encender / abrir' : 'Apagar / cerrar'}</button>)}</div>
+        {askWell && !confirm && <SupplyWellPicker large choice={wellChoice} value={supplyWellId} onChange={id => { setSupplyWellId(id); setError(''); }} />}
+        <div className="grid grid-cols-2 gap-3">{[true, false].map(active => <button key={String(active)} disabled={busy || !!query.error || !!confirm || device.current_active === active || (active && askWell && wellChoice.required && !supplyWellId)} onClick={() => { setError(''); setNotice(''); setConfirm({ active, requestId: crypto.randomUUID(), supplyWellId: active && askWell ? supplyWellId : null }); }} className={`min-h-20 rounded-2xl px-3 py-4 text-lg font-bold text-white disabled:opacity-35 ${active ? 'bg-green-600' : 'bg-red-600'}`}>{device.kind === 'well' ? (active ? 'Encender' : 'Apagar') : device.kind === 'valve' ? (active ? 'Abrir' : 'Cerrar') : active ? 'Encender / abrir' : 'Apagar / cerrar'}</button>)}</div>
         {confirm && <div className="space-y-3 border-t pt-4">
           <p>Confirmar: <b>{device.kind ? stateLabel(device, confirm.active) : confirm.active ? 'Encendido / abierta' : 'Apagado / cerrada'}</b> · {device.name}</p>
-          {confirm.active && <SupplyWellPicker large choice={supplyWellChoice(device, device.farm_wells)} value={confirm.supplyWellId} onChange={id => setConfirm(c => ({ ...c, supplyWellId: id }))} />}
-          <button disabled={busy || (confirm.active && supplyWellChoice(device, device.farm_wells).required && !confirm.supplyWellId)} onClick={act} className="min-h-16 w-full rounded-xl bg-emerald-900 py-4 text-lg font-bold text-white disabled:opacity-35">{busy ? 'Guardando…' : 'Confirmar cambio'}</button>
+          {confirm.active && chosenWell && <p className="text-sm text-slate-600">Regando con <b>{wellLabel(chosenWell)}</b>{chosenWell.assigned ? ' (asignado)' : ''}</p>}
+          <button disabled={busy} onClick={act} className="min-h-16 w-full rounded-xl bg-emerald-900 py-4 text-lg font-bold text-white disabled:opacity-35">{busy ? 'Guardando…' : 'Confirmar cambio'}</button>
           <button disabled={busy} onClick={() => { setConfirm(null); setError(''); }} className="min-h-12 w-full rounded-xl border py-3 text-sm font-semibold">Cancelar</button>
         </div>}
       </div>}
