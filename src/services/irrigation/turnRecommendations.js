@@ -28,9 +28,16 @@ export function buildTurnRecommendations(devices, rows, today) {
     const available = members.filter(m => validState(m.row));
     const missing = members.filter(m => !validState(m.row));
     const driest = [...available].sort((a, b) => a.row.state.available_water_percent - b.row.state.available_water_percent)[0];
-    const base = { ...group, members, missing, reference: driest || null, warnings: [], recommendation: null };
+    // Cada lote sin recomendación muestra su motivo (sonda caída, riegos
+    // sin registrar, válvula sin cerrar…), no solo "sin datos".
+    const pauses = missing.map(m => ({
+      lotId: m.lotId, lot: m.row?.lot?.name || 'Lote sin datos',
+      reasons: m.row?.forecast_quality?.blocked_reasons?.length ? m.row.forecast_quality.blocked_reasons
+        : [m.row ? 'sin humedad o pronóstico suficientes' : 'sin estado de agua calculado'],
+    }));
+    const base = { ...group, members, missing, pauses, reference: driest || null, warnings: [], recommendation: null };
     if (!group.turno) return { ...base, status: 'Sin turno configurado' };
-    if (!available.length) return { ...base, status: 'Sin datos de humedad suficientes' };
+    if (!available.length) return { ...base, status: missing.some(m => m.row?.forecast_quality?.level === 'blocked') ? 'Recomendación pausada' : 'Sin datos de humedad suficientes' };
     if (missing.length) base.warnings.push(`${missing.length} lote(s) sin humedad o pronóstico suficientes: la recomendación es parcial.`);
     // Gobierna el lote más seco que todavía necesita agua adicional.
     // Los lotes ya cubiertos por el cronograma no agregan otra recomendación.
@@ -70,7 +77,8 @@ export function buildTurnRecommendations(devices, rows, today) {
     const confidence = reference.row.forecast_quality;
     if (confidence?.level !== 'complete') base.warnings.push(...(confidence?.warnings || []));
     return { ...base, status: date <= today ? 'Regar hoy' : 'Riego recomendado',
-      recommendation: { date, minutes, hours, appliedMm: round1(rate * hours * reference.factor), percentAtDate: percentAt(reference.row, date), impacts } };
+      recommendation: { date, minutes, hours, appliedMm: round1(rate * hours * reference.factor), percentAtDate: percentAt(reference.row, date), impacts,
+        trigger: recommended.trigger || null, reason: recommended.reason || null } };
   }).sort((a, b) => (a.recommendation?.date || '9999').localeCompare(b.recommendation?.date || '9999')
     || a.well.farm.localeCompare(b.well.farm) || a.well.name.localeCompare(b.well.name, undefined, { numeric: true }) || a.turno.localeCompare(b.turno));
 }

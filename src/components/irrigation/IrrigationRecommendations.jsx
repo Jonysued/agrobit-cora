@@ -11,6 +11,15 @@ const number = value => value == null ? '—' : value.toLocaleString('es-AR', { 
 const dateLabel = value => new Date(`${value}T12:00:00`).toLocaleDateString('es-AR', { day: 'numeric', month: 'short' });
 const wellName = well => /^\d+$/.test(well.name) ? `Pozo ${well.name}` : well.name;
 
+// Lotes sin recomendación y su motivo, siempre visibles (no plegados).
+function Pauses({ pauses, mobile }) {
+  if (!pauses?.length) return null;
+  return <div className={mobile ? 'mobile-note' : 'rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-900'}>
+    <p className="font-bold">{pauses.length === 1 ? '1 lote pausado' : `${pauses.length} lotes pausados`}</p>
+    <ul className="mt-1 list-disc space-y-1 pl-4">{pauses.map(p => <li key={p.lotId}><b>{p.lot}:</b> {[...new Set(p.reasons)].join(' · ')}</li>)}</ul>
+  </div>;
+}
+
 export default function IrrigationRecommendations() {
   const mobile = useIsMobile(), mobileFarm = useMobileFarm();
   const [farm, setFarm] = useState(''), [well, setWell] = useState('');
@@ -28,7 +37,7 @@ export default function IrrigationRecommendations() {
   const wells = [...new Map(groups.filter(g => !farm || g.well.farm === farm).map(g => [g.well.id, g.well])).values()];
   const chosenFarm = mobile ? mobileFarm.farm : farm;
   const visible = groups.filter(g => (!chosenFarm || g.well.farm === chosenFarm) && (!well || g.well.id === well));
-  if (mobile) return <><InitialMoistureNotice/>{visible.map(g=><article key={g.id} className="mobile-card"><div className="mobile-pair"><b>{wellName(g.well)} · {g.turno||'Sin turno'}</b><span className={`mobile-badge ${g.recommendation?'warn':'neutral'}`}>{g.status}</span></div><p className="mobile-muted">{g.reference?.row ? `Referencia: ${g.reference.row.lot.name} · el lote más seco` : `${g.members.length} lotes asignados`}</p>{g.recommendation&&<><div className="mobile-split mt-4"><div><p className="mobile-kicker">Lámina de referencia</p><div className="mobile-value">{number(g.recommendation.appliedMm)} <small>mm</small></div></div><div><p className="mobile-kicker">Duración del turno</p><div className="mobile-value">{number(g.recommendation.minutes/60)} <small>h</small></div></div></div><p className="mobile-muted">{g.recommendation.feasible?`Fecha sugerida: ${dateLabel(g.recommendation.date)}`:'Fecha pendiente: revisar disponibilidad'}</p><MobileAction to="/riego?tab=cronograma&programar=1">Revisar y programar</MobileAction></>}<details className="mobile-detail-toggle"><summary>Lotes y fundamento</summary>{g.members.map(m=><div key={m.lotId} className="mobile-state-row"><b>{m.row?.lot.name||'Sin datos'}</b><span>{number(m.row?.state?.available_water_percent)}% útil</span></div>)}<p className="mobile-muted">Los lotes del turno se riegan juntos. El agua recomendada es adicional a la programada.</p>{g.warnings.map((w,i)=><p className="mobile-note" key={i}>{w}</p>)}</details></article>)}{!visible.length&&<p className="mobile-card mobile-muted">No hay turnos de riego asignados para esta finca.</p>}<MobileAction secondary disabled={query.isFetching} onClick={()=>query.refetch()}>Actualizar recomendaciones</MobileAction></>;
+  if (mobile) return <><InitialMoistureNotice/>{visible.map(g=><article key={g.id} className="mobile-card"><div className="mobile-pair"><b>{wellName(g.well)} · {g.turno||'Sin turno'}</b><span className={`mobile-badge ${g.recommendation?'warn':'neutral'}`}>{g.status}</span></div><p className="mobile-muted">{g.reference?.row ? `Referencia: ${g.reference.row.lot.name} · el lote más seco` : `${g.members.length} lotes asignados`}</p><Pauses mobile pauses={g.pauses}/>{g.recommendation&&<><div className="mobile-split mt-4"><div><p className="mobile-kicker">Lámina de referencia</p><div className="mobile-value">{number(g.recommendation.appliedMm)} <small>mm</small></div></div><div><p className="mobile-kicker">Duración del turno</p><div className="mobile-value">{number(g.recommendation.minutes/60)} <small>h</small></div></div></div><p className="mobile-muted">{g.recommendation.feasible?`Fecha sugerida: ${dateLabel(g.recommendation.date)}`:'Fecha pendiente: revisar disponibilidad'}</p>{g.recommendation.reason&&<p className="mobile-muted">{g.recommendation.reason}</p>}<MobileAction to="/riego?tab=cronograma&programar=1">Revisar y programar</MobileAction></>}<details className="mobile-detail-toggle"><summary>Lotes y fundamento</summary>{g.members.map(m=><div key={m.lotId} className="mobile-state-row"><b>{m.row?.lot.name||'Sin datos'}</b><span>{number(m.row?.state?.available_water_percent)}% útil</span></div>)}<p className="mobile-muted">Los lotes del turno se riegan juntos. El agua recomendada es adicional a la programada.</p>{g.warnings.map((w,i)=><p className="mobile-note" key={i}>{w}</p>)}</details></article>)}{!visible.length&&<p className="mobile-card mobile-muted">No hay turnos de riego asignados para esta finca.</p>}<MobileAction secondary disabled={query.isFetching} onClick={()=>query.refetch()}>Actualizar recomendaciones</MobileAction></>;
   return <section className="space-y-5">
       <InitialMoistureNotice />
     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -58,6 +67,8 @@ export default function IrrigationRecommendations() {
             <div><p className="text-xs text-slate-500">Duración del turno</p><p className="mt-1 font-bold">{Math.floor(rec.minutes / 60)} h {rec.minutes % 60} min</p></div>
             <div><p className="text-xs text-slate-500">Lote de referencia</p><p className="mt-1 font-bold">{number(rec.appliedMm)} mm</p></div>
           </div>}
+          {rec?.reason && <p className="rounded-xl bg-emerald-50 p-3 text-xs leading-relaxed text-emerald-900"><b>Por qué: </b>{rec.reason}</p>}
+          <Pauses pauses={group.pauses} />
           {rec?.feasible && <p className="text-xs text-emerald-800">Inicio: {new Date(rec.start).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })} · Fin: {new Date(rec.end).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })}</p>}
           {rec && <p className="text-xs text-slate-500">Riego adicional al cronograma. La misma duración se aplica a todo el turno; los milímetros recibidos dependen del diseño y del sector de cada lote.</p>}
           {!group.turno && <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800">Asigná el turno a sus válvulas desde Monitoreo → ficha de válvula → Editar. No se agrupan automáticamente todos los lotes de este pozo.</p>}

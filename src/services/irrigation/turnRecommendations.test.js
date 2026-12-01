@@ -82,3 +82,18 @@ test('un turno nunca recomienda más de 24 h en un día', () => {
   assert.equal(group.recommendation.appliedMm, 24);
   assert.ok(group.warnings.some(w => w.includes('máximo diario')));
 });
+
+test('un turno con todos sus lotes pausados muestra el motivo de cada uno', () => {
+  const paused = row('A', 20, { forecast_quality: { level: 'blocked', blocked_reasons: ['la sonda glonet no envía datos desde el 14/11: recomendación pausada por falta de datos'] } });
+  const [group] = buildTurnRecommendations([well(), valve('v1', ['A'])], [paused], today);
+  assert.equal(group.status, 'Recomendación pausada');
+  assert.equal(group.pauses[0].lot, 'A');
+  assert.ok(group.pauses[0].reasons[0].includes('sonda glonet'));
+});
+
+test('la recomendación del turno incluye el motivo del lote de referencia', () => {
+  const [group] = buildTurnRecommendations([well(), valve('v1', ['A'])],
+    [row('A', 20, { recommendation: { recommended_start_date: today, recommended_irrigation_mm: 10, trigger: 'frecuencia', reason: 'Riego de frecuencia: 3 días desde el último riego.' } })], today);
+  assert.equal(group.recommendation.trigger, 'frecuencia');
+  assert.ok(group.recommendation.reason.includes('frecuencia'));
+});
