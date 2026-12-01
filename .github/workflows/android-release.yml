@@ -13,7 +13,7 @@ jobs:
   apk:
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
     env:
       VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
       VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
@@ -23,9 +23,9 @@ jobs:
       ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
-      - name: Verify signing configuration
+      - name: Verify configuration
         run: |
-          for name in VITE_SUPABASE_URL VITE_SUPABASE_ANON_KEY ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD; do
+          for name in VITE_SUPABASE_URL VITE_SUPABASE_ANON_KEY; do
             if [[ -z "${!name}" ]]; then echo "Falta $name (Settings → Secrets and variables → Actions)" >&2; exit 1; fi
           done
       - name: Apply reviewed mobile design sources
@@ -58,14 +58,22 @@ jobs:
       - name: Build unsigned release APK
         working-directory: android
         run: ./gradlew --no-daemon assembleRelease
+      - name: Align release APK
+        run: |
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          unsigned=$(ls android/app/build/outputs/apk/release/*-unsigned.apk | head -1)
+          "$tools/zipalign" -p -f 4 "$unsigned" "$RUNNER_TEMP/aligned.apk"
+      # Con los secretos del certificado cargados, se firma acá. Sin ellos,
+      # el APK alineado y la herramienta oficial de firma se publican en la
+      # rama android-build-output para firmarlos fuera de GitHub: el
+      # certificado privado nunca se sube.
       - name: Sign APK with the original Lucient certificate
+        if: env.ANDROID_KEYSTORE_BASE64 != ''
         run: |
           set -euo pipefail
           tools="$ANDROID_HOME/build-tools/36.0.0"
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/lucient.keystore"
-          unsigned=$(ls android/app/build/outputs/apk/release/*-unsigned.apk | head -1)
           out="Lucient-${{ steps.version.outputs.name }}.apk"
-          "$tools/zipalign" -p -f 4 "$unsigned" "$RUNNER_TEMP/aligned.apk"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/lucient.keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
             --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
             --out "$out" "$RUNNER_TEMP/aligned.apk"
@@ -73,7 +81,23 @@ jobs:
           rm -f "$RUNNER_TEMP/lucient.keystore"
           echo "APK=$out" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
+        if: env.ANDROID_KEYSTORE_BASE64 != ''
         with:
           name: Lucient-Android-${{ steps.version.outputs.name }}
           path: ${{ env.APK }}
           retention-days: 30
+      - name: Publish unsigned APK for offline signing
+        if: env.ANDROID_KEYSTORE_BASE64 == ''
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          out="$RUNNER_TEMP/output"
+          mkdir -p "$out"
+          cp "$RUNNER_TEMP/aligned.apk" "$out/Lucient-${{ steps.version.outputs.name }}-unsigned.apk"
+          cp "$tools/lib/apksigner.jar" "$out/apksigner.jar"
+          printf 'version=%s\nversionCode=%s\ncommit=%s\n' "${{ steps.version.outputs.name }}" "${{ steps.version.outputs.code }}" "$GITHUB_SHA" > "$out/BUILD.txt"
+          cd "$out"
+          git init -q -b android-build-output
+          git -c user.name="github-actions" -c user.email="github-actions@users.noreply.github.com" add .
+          git -c user.name="github-actions" -c user.email="github-actions@users.noreply.github.com" commit -q -m "APK sin firmar ${{ steps.version.outputs.name }} (${GITHUB_SHA::7})"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" android-build-output
