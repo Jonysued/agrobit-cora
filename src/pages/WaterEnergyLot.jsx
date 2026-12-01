@@ -13,6 +13,7 @@ import ScheduledIrrigationPanel from '@/components/waterEnergy/ScheduledIrrigati
 import InitialStateConfig from '@/components/waterEnergy/InitialStateConfig';
 import { waterForecastService, CONFIG_LABELS, learnedScale } from '@/services/waterEnergy';
 import LearnedScaleCard from '@/components/waterEnergy/LearnedScaleCard';
+import RechargeLearningCard from '@/components/waterEnergy/RechargeLearningCard';
 import { backend } from '@/api/backendClient';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { MobilePage, MobileAction, mobileNumber } from '@/components/mobile/MobileUI';
@@ -67,8 +68,12 @@ export default function WaterEnergyLot() {
   // Comparación con la escala aprendida de la sonda de referencia del
   // modelo de suelo del lote (como CropX). No cambia la recomendación.
   const scale = learnedScale(model);
+  const probeName = (model?.name || '').replace(/^Modelo de suelo\s*·\s*/, '');
   const scaleCard = (compact = false) => model?.reference_probe_id && state
-    ? <LearnedScaleCard scale={scale} configured={state} probeName={(model.name || '').replace(/^Modelo de suelo\s*·\s*/, '')} lucientPercent={state.available_water_percent} compact={compact} />
+    ? <>
+        <LearnedScaleCard scale={scale} configured={state} probeName={probeName} lucientPercent={state.available_water_percent} compact={compact} />
+        <RechargeLearningCard model={model} probeId={model.reference_probe_id} probeName={probeName} configuredRootCm={profile?.root_zone_depth_cm} compact={compact} />
+      </>
     : null;
   if (mobile) return <MobilePage title={lot.name} subtitle={`${lot.farm} · ${lot.crop} · ${mobileNumber(lot.area_ha)} ha`} back={{to:'/riego?tab=balance',label:'Balance hídrico'}}><InitialMoistureNotice/><LotSoilProfileButton key={lot.id} lot={lot} onSaved={()=>setReloadKey(k=>k+1)}/>{detail.forecast_status==='ok'?<><div className="mobile-card"><p className="mobile-kicker">Humedad estimada</p><div className="mobile-pair"><div className="mobile-value">{mobileNumber(state.total_profile_water_mm)} <small>mm</small></div><span className={`mobile-badge ${state.status==='RECARGAR'?'warn':''}`}>{state.status==='RECARGAR'?'Bajo umbral':'Sobre umbral'}</span></div><p className="mobile-muted">{state.daily_change_mm!=null?`${state.daily_change_mm>0?'+':''}${mobileNumber(state.daily_change_mm)} mm en las últimas 24 h`:`${mobileNumber(state.available_water_percent)}% de agua útil`}</p></div><MoistureChart detail={detail} compact/>{scaleCard(true)}<MobileDisclosure title="Recomendación y calidad del pronóstico"><RecommendationCard detail={detail}/>{detail.forecast_quality?.warnings?.map(w=><p className="mobile-note" key={w}>{w}</p>)}{detail.below_wilting&&<p className="mobile-note">La proyección alcanza el punto de marchitez sin riego adicional.</p>}</MobileDisclosure><MobileAction to="/riego?tab=recomendaciones">Ver recomendación del turno</MobileAction></>:<p role="status" className="mobile-note">{noForecastReason(detail)}</p>}{profile&&<MobileDisclosure title="Parámetros y estado inicial"><p className="mobile-muted">Modelo: {model?.name||'Sin modelo vinculado'}</p><p className="mobile-muted">Capacidad de campo: {mobileNumber(state?.field_capacity_storage_mm)} mm · umbral: {mobileNumber(state?.recharge_storage_mm)} mm</p><p className="mobile-muted">Kc: {mobileNumber(detail.kc)} · objetivo: {mobileNumber(state?.target_storage_mm)} mm</p><InitialStateConfig detail={detail} onSaved={()=>setReloadKey(k=>k+1)}/></MobileDisclosure>}<MobileDisclosure title="Riegos y lluvias del lote">{(detail.events?.observed||[]).slice(-14).reverse().map(e=><div className="mobile-state-row" key={e.date}><span>{new Date(e.date+'T12:00:00').toLocaleDateString('es-AR')}</span><b>{mobileNumber(e.seconds/3600)} h · {e.mm==null?'Lámina desconocida':`${mobileNumber(e.mm)} mm`}{e.inProgress?' · en curso':''}</b></div>)}{(detail.events?.rain||[]).slice(-14).map(e=><p className="mobile-muted" key={e.date}>Lluvia {e.date}: {mobileNumber(e.mm)} mm</p>)}<MobileAction secondary to="/riego?tab=monitoreo">Ver en Monitoreo</MobileAction></MobileDisclosure><MobileDisclosure title="Riegos programados"><ScheduledIrrigationPanel detail={detail}/></MobileDisclosure></MobilePage>;
   return (

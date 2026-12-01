@@ -517,6 +517,12 @@ export function computeProfileConfig(profile, layers = [], fullDepthCm) {
 }
 
 export const soilWaterService = {
+  // ---- Recargas medidas por una sonda (aprendidas en el servidor) ----
+  async getProbeRecharges(probeId, limit = 20) {
+    if (!probeId) return [];
+    return backend.entities.SoilRechargeEvent.filter({ probe_id: probeId }, '-started_at', limit);
+  },
+
   // ---- Configuración estática del perfil (SIN sonda) ----
   async getProfileConfig(profile, fullDepthCm) {
     const { layers } = await getLayersFor(profile);
@@ -564,7 +570,7 @@ export const soilWaterService = {
     // compararla con los umbrales configurados del perfil.
     const scaleModel = modelForProbe(models, probe.id);
     const withScale = result => result && !result.missing
-      ? { ...result, learned_scale: learnedScale(scaleModel, { currentMm: result.total_profile_water_mm, currentAt: result.lastReadingAt }) }
+      ? { ...result, soil_model: scaleModel, learned_scale: learnedScale(scaleModel, { currentMm: result.total_profile_water_mm, currentAt: result.lastReadingAt }) }
       : result;
     const lot = linkedLotsFor(probe, lots, profiles, models)[0] || null;
     const [allChannels, readings] = await Promise.all([

@@ -15,3 +15,4 @@ export { weatherService } from './weatherService';
 export { irrigationRecommendationService } from './irrigationRecommendationService';
 export { energyService } from './energyService';
 export { runUsefulWaterScenario, stepUsefulWaterDay } from './engine/waterBalanceEngine';export { learnedScale, modelForProbe } from './engine/learnedSetPoints';
+export { rechargeRow, rechargeSummary, rootZoneSummary, SOURCE_LABELS } from './engine/rechargeLearning';

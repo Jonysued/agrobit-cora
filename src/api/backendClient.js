@@ -52,6 +52,7 @@ const entityTables = {
   SoilProbe: 'soil_probes',
   SoilProbeChannel: 'soil_probe_channels',
   SoilProfile: 'soil_profiles',
+  SoilRechargeEvent: 'soil_recharge_events',
   WaterBalanceForecast: 'water_balance_forecasts',
   WeatherForecast: 'weather_forecasts',
   WeatherObservation: 'weather_observations',
